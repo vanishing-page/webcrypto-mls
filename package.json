@@ -65,14 +65,14 @@
     "bench": "node scripts/run-bench.mjs"
   },
   "dependencies": {
-    "@hpke/chacha20poly1305": "1.8.0",
-    "@hpke/core": "1.9.0",
+    "@hpke/chacha20poly1305": "1.8.1",
+    "@hpke/core": "1.10.1",
     "@noble/ciphers": "2.4.0",
     "@noble/hashes": "2.4.0"
   },
   "peerDependencies": {
-    "@hpke/hybridkem-x-wing": "0.7.0",
-    "@hpke/ml-kem": "0.3.0",
+    "@hpke/hybridkem-x-wing": "0.7.1",
+    "@hpke/ml-kem": "0.3.1",
     "@noble/curves": "2.4.0",
     "@noble/post-quantum": "0.7.1"
   },
@@ -92,17 +92,17 @@
   },
   "devDependencies": {
     "@esbuild-plugins/node-globals-polyfill": "^0.2.3",
-    "@hpke/hybridkem-x-wing": "0.7.0",
-    "@hpke/ml-kem": "0.3.0",
+    "@hpke/hybridkem-x-wing": "0.7.1",
+    "@hpke/ml-kem": "0.3.1",
     "@noble/curves": "2.4.0",
     "@noble/post-quantum": "0.7.1",
     "@preact/preset-vite": "^2.10.2",
     "@preact/signals": "^2.3.2",
-    "@substrate-system/button": "^0.0.54",
-    "@substrate-system/check-box": "^0.0.20",
-    "@substrate-system/css-normalize": "^0.0.15",
+    "@substrate-system/button": "^0.0.56",
+    "@substrate-system/check-box": "^0.0.21",
+    "@substrate-system/css-normalize": "^0.0.16",
     "@substrate-system/debug": "^0.9.67",
-    "@substrate-system/input": "^0.0.31",
+    "@substrate-system/input": "^0.0.32",
     "@substrate-system/tapout": "^0.1.1",
     "@substrate-system/tapzero": "^0.10.16",
     "@types/node": "^26.6.3",
