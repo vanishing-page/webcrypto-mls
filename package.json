@@ -61,7 +61,7 @@
     "start": "vite",
     "toc": "markdown-toc --maxdepth 5 -i README.md",
     "preversion": "npm run lint",
-    "version": "npm run toc && auto-changelog -p --template keepachangelog --breaking-pattern 'BREAKING CHANGE:' && git add CHANGELOG.md README.md",
+    "version": "npm run toc && git add README.md",
     "postversion": "git push --follow-tags && npm publish",
     "prepublishOnly": "npm run build",
     "bench": "node scripts/run-bench.mjs"
@@ -109,7 +109,6 @@
     "@substrate-system/tapout": "^0.1.1",
     "@substrate-system/tapzero": "^0.10.16",
     "@types/node": "^26.6.3",
-    "auto-changelog": "^2.4.0",
     "browserslist": "^4.28.6",
     "concurrently": "^10.0.4",
     "esbuild": "^0.28.1",
