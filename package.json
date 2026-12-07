@@ -1,6 +1,6 @@
 {
   "name": "@vanishing.page/webcrypto-mls",
-  "version": "0.0.18",
+  "version": "0.1.0",
   "description": "MLS in the browser",
   "type": "module",
   "exports": {
