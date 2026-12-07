@@ -7,7 +7,10 @@ import type { Capabilities } from '../../src/capabilities.js'
 import type { Credential } from '../../src/credential.js'
 import {
     createCommit,
+    createGroupInfo,
+    createGroupInfoWithExternalPub,
     createGroupInfoWithRatchetTree,
+    joinGroupExternal,
 } from '../../src/create-commit.js'
 import { createConfirmationTag } from '../../src/framed-content.js'
 import { emptyPskIndex } from '../../src/psk-index.js'
@@ -329,6 +332,60 @@ for (const cs of testCiphersuites()) {
             () => join(fx, forgeWelcome(fx, tree)),
             'an unmerged leaf that is not a descendant')
     })
+
+    // The cases below hand the tree over as an object, the way an
+    // application that built or structured-cloned it would, so the
+    // decoder's own range check never sees it. In the deep fixture node
+    // 1 sits under node 3 on alice's parent-hash chain, so before the
+    // range check moved ahead of it, parent-hash verification read the
+    // bad index and refused the tree as a CryptoVerificationError.
+
+    test('a Welcome around an honest tree passed as an object joins - ' +
+        cs, async (t) => {
+        const fx = await deepFixtureOrSkip(t, cs)
+        if (fx === undefined) return
+        const tree = fx.alice.ratchetTree.slice()
+
+        const joined = await joinWithTree(fx, tree,
+            await forgeWelcome(fx, tree, undefined, false))
+        t.equal(joined.groupContext.epoch,
+            fx.alice.groupContext.epoch + 1n,
+            'the joiner accepts the honest tree')
+    })
+
+    test('a tree object listing an unmerged leaf past the end of the ' +
+        'tree is refused by joinGroup - ' + cs, async (t) => {
+        const fx = await deepFixtureOrSkip(t, cs)
+        if (fx === undefined) return
+        const tree = withUnmergedLeaf(fx.alice.ratchetTree, 1, 20)
+
+        await rejects(t, ValidationError, async () => joinWithTree(fx,
+            tree, await forgeWelcome(fx, tree, undefined, false)),
+        'an out-of-range unmerged leaf')
+    })
+
+    test('an external join around an honest tree passed as an object ' +
+        'succeeds - ' + cs, async (t) => {
+        const fx = await deepFixtureOrSkip(t, cs)
+        if (fx === undefined) return
+        const tree = fx.alice.ratchetTree.slice()
+
+        const joined = await joinExternalWithTree(fx, tree)
+        t.equal(joined.newState.groupContext.epoch,
+            fx.alice.groupContext.epoch + 1n,
+            'the external joiner accepts the honest tree')
+    })
+
+    test('a tree object listing an unmerged leaf past the end of the ' +
+        'tree is refused by joinGroupExternal - ' + cs, async (t) => {
+        const fx = await deepFixtureOrSkip(t, cs)
+        if (fx === undefined) return
+        const tree = withUnmergedLeaf(fx.alice.ratchetTree, 1, 9)
+
+        await rejects(t, ValidationError,
+            () => joinExternalWithTree(fx, tree),
+            'an out-of-range unmerged leaf')
+    })
 }
 
 const x509Credential:Credential = {
@@ -429,6 +486,77 @@ async function fixtureOrSkip (
     }
 }
 
+/**
+ * Like `fixtureOrSkip`, but alice's group holds four members before her
+ * empty commit, so her direct path is nodes 1 and 3 and node 1's parent
+ * hash is checked against node 3.
+ */
+async function deepFixtureOrSkip (
+    t:any,
+    cs:CiphersuiteName,
+):Promise<Fixture | undefined> {
+    let impl:CiphersuiteImpl
+    let a:Member
+    try {
+        impl = await getCipherSuite(getCiphersuiteFromName(cs))
+        a = await member('alice', impl)
+    } catch (error:any) {
+        if (error?.name === 'NotSupportedError' ||
+            error?.name === 'DependencyError') {
+            t.comment(`Skipping ${cs}: ${skipReason(error)}`)
+            return undefined
+        }
+        throw error
+    }
+
+    const bob = await member('bob', impl)
+    const dave = await member('dave', impl)
+    const mallory = await member('mallory', impl)
+    const solo = await createGroup(new TextEncoder().encode('group'),
+        a.publicPackage, a.privatePackage, [], impl, testClientConfig)
+    const added = await createCommit(
+        { state: solo, cipherSuite: impl },
+        {
+            extraProposals: [bob, dave, mallory].map((m) => ({
+                proposalType: 'add' as const,
+                add: { keyPackage: m.publicPackage },
+            })),
+        },
+    )
+    const updated = await createCommit(
+        { state: added.newState, cipherSuite: impl },
+        {},
+    )
+
+    return {
+        impl,
+        alice: updated.newState,
+        bob,
+        dave,
+        mallory,
+        carol: await member('carol', impl),
+    }
+}
+
+/** A copy of `tree` whose parent at `nodeIndex` lists `leaf` unmerged. */
+function withUnmergedLeaf (
+    tree:RatchetTree,
+    nodeIndex:number,
+    leaf:number,
+):RatchetTree {
+    const copy = tree.slice()
+    const node = copy[nodeIndex]
+    if (node?.nodeType !== 'parent') throw new Error('no parent')
+    copy[nodeIndex] = {
+        nodeType: 'parent',
+        parent: {
+            ...node.parent,
+            unmergedLeaves: [...node.parent.unmergedLeaves, leaf],
+        },
+    }
+    return copy
+}
+
 async function member (
     name:string,
     impl:CiphersuiteImpl,
@@ -510,12 +638,15 @@ async function updateLeaf (
  * `tree` with carol's leaf added: the tree hash (unless `treeHash`
  * overrides it), the epoch secrets, the confirmation tag and alice's
  * GroupInfo signature all agree with the tree, so whatever is wrong with
- * the tree is the only thing wrong with the Welcome.
+ * the tree is the only thing wrong with the Welcome. With `embedTree`
+ * false the GroupInfo carries no ratchet_tree extension, and the joiner
+ * is handed the tree as an object instead (see `joinWithTree`).
  */
 async function forgeWelcome (
     fx:Fixture,
     tree:RatchetTree,
     treeHash?:Uint8Array,
+    embedTree = true,
 ):Promise<Welcome> {
     const { impl, alice, carol } = fx
     const [full] = addLeafNode(tree, carol.publicPackage.leafNode)
@@ -536,8 +667,10 @@ async function forgeWelcome (
         groupContext.confirmedTranscriptHash,
         impl.hash,
     )
-    const groupInfo = await createGroupInfoWithRatchetTree(groupContext,
-        confirmationTag, alice, full, [], impl)
+    const groupInfo = embedTree ?
+        await createGroupInfoWithRatchetTree(groupContext,
+            confirmationTag, alice, full, [], impl) :
+        await createGroupInfo(groupContext, confirmationTag, alice, [], impl)
     const encryptedGroupInfo = await encryptGroupInfo(groupInfo,
         epoch.welcomeSecret, impl)
     const egs = await encryptGroupSecrets(
@@ -569,6 +702,42 @@ async function join (
     return joinGroup(await welcome, fx.carol.publicPackage,
         { ...fx.carol.privatePackage, initPrivateKey },
         emptyPskIndex, fx.impl, undefined, undefined, config)
+}
+
+/**
+ * Join through `welcome` with `tree`, plus carol's leaf as
+ * `forgeWelcome` adds it, passed as the ratchetTree argument.
+ */
+async function joinWithTree (
+    fx:Fixture,
+    tree:RatchetTree,
+    welcome:Welcome,
+):Promise<ClientState> {
+    const [full] = addLeafNode(tree, fx.carol.publicPackage.leafNode)
+    const initPrivateKey = fx.carol.privatePackage.initPrivateKey.slice()
+    return joinGroup(welcome, fx.carol.publicPackage,
+        { ...fx.carol.privatePackage, initPrivateKey },
+        emptyPskIndex, fx.impl, full, undefined, testClientConfig)
+}
+
+/**
+ * Carol's external join into alice's current epoch, through a GroupInfo
+ * that carries external_pub and no ratchet_tree, signed by alice over a
+ * tree hash of `tree`, with `tree` passed as an object.
+ */
+async function joinExternalWithTree (
+    fx:Fixture,
+    tree:RatchetTree,
+):ReturnType<typeof joinGroupExternal> {
+    const treeHash = await treeHashRoot(tree, fx.impl.hash)
+    const state:ClientState = {
+        ...fx.alice,
+        groupContext: { ...fx.alice.groupContext, treeHash },
+    }
+    const groupInfo = await createGroupInfoWithExternalPub(state, [],
+        fx.impl)
+    return joinGroupExternal(groupInfo, fx.carol.publicPackage,
+        fx.carol.privatePackage, false, fx.impl, tree, testClientConfig)
 }
 
 async function rejects (

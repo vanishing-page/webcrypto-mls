@@ -16,6 +16,7 @@ import {
     copath,
     directPath,
     isLeaf,
+    isLeafIndexInRange,
     leafToNodeIndex,
     leafWidth,
     left,
@@ -124,17 +125,17 @@ export const encodeRatchetTree:Encoder<RatchetTree> = contramapEncoder(
 )
 
 /**
- * Every unmergedLeaves entry decoded on a parent node must be a valid leaf
- * index for the tree it appears in -- otherwise treemath helpers keyed off
- * that index (directPath/copath/parent) can be handed an out-of-range or
- * negative node index derived from it.
+ * Every unmergedLeaves entry on a parent node must be a valid leaf index
+ * for the tree it appears in -- otherwise treemath helpers keyed off that
+ * index (directPath/copath/parent) can be handed an out-of-range or
+ * negative node index derived from it. The decoder checks a decoded tree,
+ * and ratchet-tree validation checks a tree that never went through it.
  */
-function unmergedLeavesInRange (tree:RatchetTree):boolean {
-    const width = leafWidth(tree.length)
+export function unmergedLeavesInRange (tree:RatchetTree):boolean {
     return tree.every((node) => {
         if (node === undefined || node.nodeType !== 'parent') return true
         return node.parent.unmergedLeaves.every((leafIndex) =>
-            Number.isInteger(leafIndex) && leafIndex >= 0 && leafIndex < width)
+            isLeafIndexInRange(leafIndex, tree.length))
     })
 }
 

@@ -111,7 +111,13 @@ async function rejectsLeafKeyCollision (t:any, cipherSuite:CiphersuiteName) {
 
     let caught:unknown
     try {
-        await applyUpdatePath(aliceGroup.ratchetTree, aliceLeafIndex, tamperedPath, impl.hash)
+        await applyUpdatePath(
+            aliceGroup.ratchetTree,
+            aliceLeafIndex,
+            tamperedPath,
+            impl.hash,
+            [],
+        )
     } catch (err) {
         caught = err
     }
@@ -180,7 +186,13 @@ async function rejectsIntraPathDuplicate (t:any, cipherSuite:CiphersuiteName) {
 
     let caught:unknown
     try {
-        await applyUpdatePath(aliceGroup.ratchetTree, aliceLeafIndex, tamperedPath, impl.hash)
+        await applyUpdatePath(
+            aliceGroup.ratchetTree,
+            aliceLeafIndex,
+            tamperedPath,
+            impl.hash,
+            [],
+        )
     } catch (err) {
         caught = err
     }

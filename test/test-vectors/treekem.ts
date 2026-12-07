@@ -99,7 +99,13 @@ async function treekemTest (t:any, data:TreeKEMState, impl:CiphersuiteImpl) {
 
         if (updatePath === undefined) throw new Error('could not decode updatepath')
 
-        const updatedTree = await applyUpdatePath(tree[0], toLeafIndex(path.sender), updatePath[0], impl.hash)
+        const updatedTree = await applyUpdatePath(
+            tree[0],
+            toLeafIndex(path.sender),
+            updatePath[0],
+            impl.hash,
+            [],
+        )
 
         const th = await treeHashRoot(updatedTree, impl.hash)
 

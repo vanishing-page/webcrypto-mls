@@ -1110,6 +1110,139 @@ for (const cs of sampleCiphersuites()) {
     })
 }
 
+/**
+ * A GroupContextExtensions proposal is refused on receipt only for what
+ * no commit could repair: a body that does not decode, or an external
+ * sender the receiver's `AuthenticationService` refuses. Whether the
+ * members support the extensions is a commit-time question.
+ */
+const REFUSED_IDENTITY = new TextEncoder().encode('NOT GOOD')
+
+const refusingAuthService:AuthenticationService = {
+    async validateCredential (c, _pk) {
+        return !(c.credentialType === 'basic' &&
+            constantTimeEqual(c.identity, REFUSED_IDENTITY))
+    },
+}
+
+// a truncated vector, and a length prefix this codec does not support
+const UNDECODABLE_BODIES = [
+    new Uint8Array([1, 2]),
+    new Uint8Array([0xff]),
+]
+
+function gceProposal (extensions:Extension[]):Proposal {
+    return {
+        proposalType: 'group_context_extensions',
+        groupContextExtensions: { extensions },
+    }
+}
+
+function externalSendersExtension (
+    signer:Member,
+    credential:Credential = signer.publicPackage.leafNode.credential,
+):Extension {
+    const { signaturePublicKey } = signer.publicPackage.leafNode
+    return {
+        extensionType: 'external_senders',
+        extensionData: encodeExternalSenders([{
+            credential,
+            signaturePublicKey,
+        }]),
+    }
+}
+
+for (const cs of testCiphersuites()) {
+    receiptTest('received GCE with decodable bodies and an accepted ' +
+        'external sender is stored', cs, async (t, f) => {
+        // the control for the forgeries below: the same helper, the same
+        // receiver and AuthenticationService, honest bodies
+        const msg = await memberProposal(f.bobGroup, f.bob, gceProposal([
+            {
+                extensionType: 'required_capabilities',
+                extensionData: encodeRequiredCapabilities({
+                    extensionTypes: [],
+                    proposalTypes: [],
+                    credentialTypes: [],
+                }),
+            },
+            externalSendersExtension(f.externalSender),
+        ]), f.impl)
+
+        const alice = await receive(
+            withAuthService(f.aliceGroup, refusingAuthService),
+            msg,
+            f.impl
+        )
+        t.equal(Object.keys(alice.unappliedProposals).length, 1,
+            'the GroupContextExtensions proposal is stored')
+
+        const charlie = await receive(f.charlieGroup, msg, f.impl)
+        const commit = await createCommit({ state: alice, cipherSuite: f.impl })
+        const charlieNext = await receive(charlie, commit.commit, f.impl)
+        t.deepEqual(
+            charlieNext.keySchedule.epochAuthenticator,
+            commit.newState.keySchedule.epochAuthenticator,
+            'a peer accepts the commit of the GCE by reference'
+        )
+        t.ok(
+            commit.newState.groupContext.extensions.some((e) =>
+                e.extensionType === 'required_capabilities'),
+            'the committed GroupContext carries the new extensions'
+        )
+    })
+}
+
+for (const cs of testCiphersuites()) {
+    receiptTest('received GCE whose required_capabilities does not ' +
+        'decode is rejected', cs, async (t, f) => {
+        for (const extensionData of UNDECODABLE_BODIES) {
+            const msg = await memberProposal(f.bobGroup, f.bob, gceProposal([{
+                extensionType: 'required_capabilities',
+                extensionData,
+            }]), f.impl)
+            const alice = await expectRejected(t, f.aliceGroup, msg, f.impl,
+                `GCE with required_capabilities [${extensionData}]`)
+            await expectCanStillCommit(t, alice, f.impl)
+        }
+    })
+}
+
+for (const cs of testCiphersuites()) {
+    receiptTest('received GCE whose external_senders does not decode ' +
+        'is rejected', cs, async (t, f) => {
+        for (const extensionData of UNDECODABLE_BODIES) {
+            const msg = await memberProposal(f.bobGroup, f.bob, gceProposal([{
+                extensionType: 'external_senders',
+                extensionData,
+            }]), f.impl)
+            const alice = await expectRejected(t, f.aliceGroup, msg, f.impl,
+                `GCE with external_senders [${extensionData}]`)
+            await expectCanStillCommit(t, alice, f.impl)
+        }
+    })
+}
+
+for (const cs of testCiphersuites()) {
+    receiptTest('received GCE naming an external sender the ' +
+        'AuthenticationService refuses is rejected', cs, async (t, f) => {
+        const msg = await memberProposal(f.bobGroup, f.bob, gceProposal([
+            externalSendersExtension(f.externalSender, {
+                credentialType: 'basic',
+                identity: REFUSED_IDENTITY,
+            }),
+        ]), f.impl)
+        const alice = await expectRejected(
+            t,
+            withAuthService(f.aliceGroup, refusingAuthService),
+            msg,
+            f.impl,
+            'GCE naming a refused external sender'
+        )
+        await expectCanStillCommit(t, alice, f.impl)
+    })
+}
+
 interface Member {
     publicPackage:KeyPackage
     privatePackage:PrivateKeyPackage

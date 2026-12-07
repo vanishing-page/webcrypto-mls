@@ -18,8 +18,33 @@ export function consumedSecrets (
     after:ClientState,
 ):Uint8Array[] {
     if (before === after) return []
-    const kept = stateSecrets(after)
-    return [...stateSecrets(before)].filter((b) => !kept.has(b))
+    return droppedSecrets([before], after)
+}
+
+/**
+ * The secret buffers any of `discarded` references and `kept` does not,
+ * each listed once. `createCommit` reports its reject path with this:
+ * the application drops both the input state and the commit's new
+ * state, and continues from the state on reject.
+ *
+ * `except` names buffers the caller supplied rather than the operation
+ * created, such as a patch's signature key, which the application may
+ * still hold for a retry and so are never listed.
+ */
+export function droppedSecrets (
+    discarded:ClientState[],
+    kept:ClientState,
+    except:Uint8Array[] = [],
+):Uint8Array[] {
+    const keep = stateSecrets(kept)
+    for (const b of except) keep.add(b)
+    const out = new Set<Uint8Array>()
+    for (const state of discarded) {
+        for (const b of stateSecrets(state)) {
+            if (!keep.has(b)) out.add(b)
+        }
+    }
+    return [...out]
 }
 
 /**

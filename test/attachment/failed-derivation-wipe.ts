@@ -101,8 +101,8 @@ test('F7: a KDF rejecting at nonce_base during a seal rejects with ' +
     }
 
     // The seal path does not wrap a crypto failure (see "One error
-    // type, on purpose" in src/attachment/AGENTS.md), so the cleanup
-    // must not replace it either.
+    // type, on purpose" in docs/agents/attachment/errors-and-guards.md),
+    // so the cleanup must not replace it either.
     t.ok(caught === injected, 'the seal rejects with the KDF error itself')
     t.ok(caught instanceof InjectedKdfError, 'of the same class')
     assertScheduleZeroed(t, f.rec, ['commit', 'payload_key', 'acc_key'])

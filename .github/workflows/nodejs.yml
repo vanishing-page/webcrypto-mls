@@ -29,10 +29,11 @@ jobs:
     # A known vulnerability in a runtime dependency (`@hpke/*`,
     # `@noble/*`) should fail the push that brings it in, not wait for
     # someone to run `npm audit` by hand. `--omit=dev` keeps the
-    # tooling findings AGENTS.md documents (under `markdown-toc` and
-    # `wrangler`) out of it: they never reach a consumer, and neither
-    # can move without replacing a tool. Its own step, ahead of the
-    # build, so an advisory is not hidden behind a lint failure.
+    # tooling findings docs/agents/tooling.md documents (under
+    # `markdown-toc` and `wrangler`) out of it: they never reach a
+    # consumer, and neither can move without replacing a tool. Its own
+    # step, ahead of the build, so an advisory is not hidden behind a
+    # lint failure.
     - name: Audit runtime dependencies
       run: npm audit --omit=dev --audit-level=high
       env:
@@ -52,6 +53,15 @@ jobs:
     # lint failure are told apart at a glance.
     - name: Typecheck test, example and scripts
       run: npm run typecheck
+      env:
+        CI: true
+    # The interop adapter is its own package (interop/mls-client/) and
+    # imports the built dist/ by name, so it typechecks here, after the
+    # build, with the command AGENTS.md lists.
+    - name: Typecheck the interop adapter
+      run: |
+        npm ci --prefix interop/mls-client --no-audit --no-fund
+        npx tsc -p interop/mls-client/tsconfig.json
       env:
         CI: true
     # Every test imports `src/`, so nothing else consumes `dist/` the
@@ -91,7 +101,7 @@ jobs:
         CI: true
 
   # Nearly all of the running time is scenario and validation tests
-  # fanning out over the nineteen ciphersuites, so the matrix is split
+  # fanning out over the twenty-five ciphersuites, so the matrix is split
   # into four cost-balanced shards that together cover every ciphersuite
   # exactly once. `test/helpers/suite-filter.ts` owns that split, and
   # `test/suite-filter.ts` asserts the shards stay a partition, so adding
@@ -196,3 +206,138 @@ jobs:
       run: npm run test:interop
       env:
         CI: true
+
+  # The MLS working group's interop runner, with this package's adapter
+  # on one side and OpenMLS or MLS++ on the other; see
+  # interop/mls-client/README.md. Each reference runs as its own job, and
+  # each is judged against its own entries in known-failures.json.
+  #
+  # Building the reference binaries takes most of the time, so they are
+  # cached by everything they are built from: the pins and the runner
+  # patch (interop/mls-client/src/pins.ts), the OpenMLS lockfile, the MLS++
+  # build files, the toolchain versions below and the runner image. The
+  # cache lives under node_modules/.cache/, where the run script looks,
+  # so it is restored after `npm ci`, which would wipe it. A cache hit
+  # leaves the run script's stamp files current, and it skips the build.
+  # The binaries are saved as soon as they are built, before the run, so
+  # a failing run does not throw them away.
+  mls-interop:
+    name: mls-interop (${{ matrix.reference }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - reference: openmls
+            client: openmls/target/debug/interop_client
+          - reference: mlspp
+            client: mlspp-build/mlspp_client
+
+    env:
+      GO_VERSION: 1.27.4
+      RUST_VERSION: 1.92.0
+      INTEROP_WORK: node_modules/.cache/webcrypto-mls-interop
+
+    steps:
+    - uses: actions/checkout@v5
+    - name: Use Node.js ${{ env.NODE_VERSION }}
+      uses: actions/setup-node@v5
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+    - name: npm ci
+      run: npm ci
+      env:
+        CI: true
+    # The adapter runs against the built dist/, the code that ships.
+    - name: build
+      run: npm run build
+      env:
+        CI: true
+    - name: Identify the runner image
+      id: platform
+      run: |
+        . /etc/os-release
+        echo "image=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+    - name: Restore reference binaries
+      id: binaries
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ${{ env.INTEROP_WORK }}/mls-implementations/test-runner
+          ${{ env.INTEROP_WORK }}/test-runner.stamp
+          ${{ env.INTEROP_WORK }}/${{ matrix.client }}
+          ${{ env.INTEROP_WORK }}/${{ matrix.reference }}.stamp
+        key: >-
+          interop-v1-${{ matrix.reference }}-${{ runner.os }}-${{
+          runner.arch }}-${{ steps.platform.outputs.image }}-go${{
+          env.GO_VERSION }}-rust${{ env.RUST_VERSION }}-${{ hashFiles(
+          'interop/mls-client/src/pins.ts',
+          'interop/mls-client/openmls.Cargo.lock',
+          'interop/mls-client/mlspp/**') }}
+    - name: Set up Go
+      if: steps.binaries.outputs.cache-hit != 'true'
+      uses: actions/setup-go@v5
+      with:
+        go-version: ${{ env.GO_VERSION }}
+        cache: false
+    - name: Install the runner's build dependencies
+      if: steps.binaries.outputs.cache-hit != 'true'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y protobuf-compiler
+    - name: Set up Rust
+      if: >-
+        steps.binaries.outputs.cache-hit != 'true' &&
+        matrix.reference == 'openmls'
+      run: |
+        rustup toolchain install "$RUST_VERSION" --profile minimal
+        rustup default "$RUST_VERSION"
+    - name: Install the MLS++ build dependencies
+      if: >-
+        steps.binaries.outputs.cache-hit != 'true' &&
+        matrix.reference == 'mlspp'
+      run: |
+        sudo apt-get install -y cmake ninja-build libssl-dev \
+          libprotobuf-dev protobuf-compiler-grpc libgrpc++-dev \
+          libgflags-dev libicu-dev nlohmann-json3-dev
+    # The binary links these dynamically; a cache hit skips the -dev
+    # packages above, which would otherwise bring them in.
+    - name: Install the MLS++ runtime libraries
+      if: >-
+        steps.binaries.outputs.cache-hit == 'true' &&
+        matrix.reference == 'mlspp'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libgrpc++1.51t64 libgflags2.2 libicu74 \
+          libssl3t64
+    - name: Build the runner and ${{ matrix.reference }}
+      if: steps.binaries.outputs.cache-hit != 'true'
+      run: node interop/mls-client/src/run.ts --build-only
+      env:
+        CI: true
+        CMAKE_GENERATOR: Ninja
+        INTEROP_REFERENCE: ${{ matrix.reference }}
+    - name: Save reference binaries
+      if: steps.binaries.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          ${{ env.INTEROP_WORK }}/mls-implementations/test-runner
+          ${{ env.INTEROP_WORK }}/test-runner.stamp
+          ${{ env.INTEROP_WORK }}/${{ matrix.client }}
+          ${{ env.INTEROP_WORK }}/${{ matrix.reference }}.stamp
+        key: ${{ steps.binaries.outputs.cache-primary-key }}
+    - name: Run interop against ${{ matrix.reference }}
+      run: npm run interop:${{ matrix.reference }}
+      env:
+        CI: true
+    # The runner's transcript of every RPC and each server's log.
+    - name: Upload interop results
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: interop-results-${{ matrix.reference }}
+        path: interop/mls-client/results/
+        if-no-files-found: ignore

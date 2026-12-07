@@ -1,4 +1,5 @@
 import type { Signature } from '../../signature.js'
+import { hasSignatureLengths } from '../../signature.js'
 import { ValidationError } from '../../../mls-error.js'
 import { isSmallOrderEd25519 } from '../../small-order.js'
 
@@ -41,15 +42,11 @@ export function makeWebCryptoSignatureImpl ():Signature {
         },
 
         async verify (publicKey, message, signature) {
-            // The key arrives from a peer. WebCrypto would reject a
-            // wrong length with a DOMException DataError, which is
-            // outside the library's error contract.
-            if (publicKey.length !== 32) {
-                throw new ValidationError(
-                    `Ed25519 public key must be exactly 32 bytes, got ${
-                        publicKey.length
-                    }`
-                )
+            // The key and signature arrive from a peer. WebCrypto would
+            // reject a wrong-length key with a DOMException DataError,
+            // which is outside the library's error contract.
+            if (!hasSignatureLengths('Ed25519', publicKey, signature)) {
+                return false
             }
             // OpenSSL accepts a small-order key; noble must agree (M4)
             if (isSmallOrderEd25519(publicKey)) return false

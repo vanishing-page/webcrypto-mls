@@ -3,9 +3,15 @@ import { skipReason } from '../helpers/skip.js'
 import { createGroup, joinGroup, makePskIndex } from '../../src/client-state.js'
 import { createCommit } from '../../src/create-commit.js'
 import { processPrivateMessage } from '../../src/process-messages.js'
+import { createProposal } from '../../src/create-message.js'
+import type { MLSMessage } from '../../src/message.js'
+import type { PrivateMessage } from '../../src/private-message.js'
 import { emptyPskIndex } from '../../src/psk-index.js'
 import type { Credential } from '../../src/credential.js'
-import type { CiphersuiteName } from '../../src/crypto/ciphersuite.js'
+import type {
+    CiphersuiteImpl,
+    CiphersuiteName
+} from '../../src/crypto/ciphersuite.js'
 import {
     getCiphersuiteFromName
 } from '../../src/crypto/ciphersuite.js'
@@ -195,4 +201,180 @@ async function remove (t:any, cipherSuite:CiphersuiteName) {
     await checkHpkeKeysMatch(aliceGroup, impl, t)
     await checkHpkeKeysMatch(charlieGroup, impl, t)
     await testEveryoneCanMessageEveryone([aliceGroup, charlieGroup], impl, t)
+}
+
+// A commit that removes bob and adds dave puts dave in bob's old leaf,
+// since Adds run after Removes and fill the leftmost blank leaf. Bob
+// must still learn he was removed, whether the Remove is by value or
+// by reference, and however many members the commit adds.
+type RemoveAndAddVariant = 'by value' | 'by reference' | 'two adds'
+
+const removeAndAddVariants:RemoveAndAddVariant[] = [
+    'by value',
+    'by reference',
+    'two adds',
+]
+
+for (const cs of testCiphersuites()) {
+    for (const variant of removeAndAddVariants) {
+        test(`Remove and Add in one commit, ${variant} ${cs}`, async (t) => {
+            try {
+                await removeAndAdd(t, cs as CiphersuiteName, variant)
+            } catch (error:any) {
+                if (
+                    error?.name === 'NotSupportedError' ||
+                    error?.name === 'DependencyError'
+                ) {
+                    t.comment(`Skipping ${cs}: ${skipReason(error)}`)
+                    return
+                }
+                throw error
+            }
+        })
+    }
+}
+
+async function keyPackageFor (name:string, impl:CiphersuiteImpl) {
+    const credential:Credential = {
+        credentialType: 'basic',
+        identity: new TextEncoder().encode(name),
+    }
+    return generateKeyPackage(
+        credential,
+        defaultCapabilities(),
+        defaultLifetime(),
+        [],
+        impl
+    )
+}
+
+function privateMessageOf (message:MLSMessage):PrivateMessage {
+    if (message.wireformat !== 'mls_private_message') {
+        throw new Error('Expected private message')
+    }
+    return message.privateMessage
+}
+
+async function removeAndAdd (
+    t:any,
+    cipherSuite:CiphersuiteName,
+    variant:RemoveAndAddVariant,
+) {
+    const impl = await getCipherSuite(getCiphersuiteFromName(cipherSuite))
+
+    const alice = await keyPackageFor('alice', impl)
+    const bob = await keyPackageFor('bob', impl)
+    const charlie = await keyPackageFor('charlie', impl)
+    const dave = await keyPackageFor('dave', impl)
+    const eve = await keyPackageFor('eve', impl)
+
+    const created = await createGroup(
+        new TextEncoder().encode('remove-and-add'),
+        alice.publicPackage,
+        alice.privatePackage,
+        [],
+        impl,
+        testClientConfig
+    )
+
+    const addAll = await createCommit(
+        { state: created, cipherSuite: impl },
+        {
+            extraProposals: [bob, charlie].map((kp) => ({
+                proposalType: 'add' as const,
+                add: { keyPackage: kp.publicPackage },
+            })),
+        },
+    )
+    let aliceGroup = addAll.newState
+
+    const join = (kp:typeof bob) => joinGroup(
+        addAll.welcome!,
+        kp.publicPackage,
+        kp.privatePackage,
+        emptyPskIndex,
+        impl,
+        aliceGroup.ratchetTree,
+        undefined,
+        testClientConfig
+    )
+    let bobGroup = await join(bob)
+    let charlieGroup = await join(charlie)
+
+    const bobLeaf = bobGroup.privatePath.leafIndex
+    const removeBob:ProposalRemove = {
+        proposalType: 'remove',
+        remove: { removed: bobLeaf },
+    }
+
+    const added = variant === 'two adds' ? [dave, eve] : [dave]
+    const addProposals:ProposalAdd[] = added.map((kp) => ({
+        proposalType: 'add',
+        add: { keyPackage: kp.publicPackage },
+    }))
+
+    let extraProposals:(ProposalAdd | ProposalRemove)[]
+    if (variant === 'by reference') {
+        // charlie proposes the Remove; alice commits it by reference
+        const proposed = await createProposal(
+            charlieGroup,
+            false,
+            removeBob,
+            impl
+        )
+        charlieGroup = proposed.newState
+        const proposal = privateMessageOf(proposed.message)
+        aliceGroup = (await processPrivateMessage(aliceGroup, proposal,
+            makePskIndex(aliceGroup, {}), impl)).newState
+        bobGroup = (await processPrivateMessage(bobGroup, proposal,
+            makePskIndex(bobGroup, {}), impl)).newState
+        extraProposals = addProposals
+    } else {
+        extraProposals = [removeBob, ...addProposals]
+    }
+
+    const commitResult = await createCommit(
+        { state: aliceGroup, cipherSuite: impl },
+        { extraProposals },
+    )
+    aliceGroup = commitResult.newState
+    const commit = privateMessageOf(commitResult.commit)
+
+    const daveGroup = await joinGroup(
+        commitResult.welcome!,
+        dave.publicPackage,
+        dave.privatePackage,
+        emptyPskIndex,
+        impl,
+        aliceGroup.ratchetTree,
+        undefined,
+        testClientConfig
+    )
+    t.equal(daveGroup.privatePath.leafIndex, bobLeaf,
+        "dave should land in bob's old leaf")
+
+    const bobResult = await processPrivateMessage(bobGroup, commit,
+        makePskIndex(bobGroup, {}), impl)
+    bobGroup = bobResult.newState
+    t.deepEqual(bobGroup.groupActiveState, { kind: 'removedFromGroup' },
+        'bob should be removed from the group')
+    await cannotMessageAnymore(bobGroup, impl, t)
+
+    charlieGroup = (await processPrivateMessage(charlieGroup, commit,
+        makePskIndex(charlieGroup, {}), impl)).newState
+
+    const remaining = [aliceGroup, charlieGroup, daveGroup]
+    if (variant === 'two adds') {
+        remaining.push(await joinGroup(
+            commitResult.welcome!,
+            eve.publicPackage,
+            eve.privatePackage,
+            emptyPskIndex,
+            impl,
+            aliceGroup.ratchetTree,
+            undefined,
+            testClientConfig
+        ))
+    }
+    await testEveryoneCanMessageEveryone(remaining, impl, t)
 }

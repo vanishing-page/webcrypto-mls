@@ -30,7 +30,10 @@ import {
 import { ValidationError } from '../../src/mls-error.js'
 import { leafToNodeIndex, toLeafIndex } from '../../src/treemath.js'
 import { forgeAddCommit } from '../helpers/forge-commit.js'
-import { sampleCiphersuites } from '../helpers/suite-filter.js'
+import {
+    sampleCiphersuites,
+    testCiphersuites,
+} from '../helpers/suite-filter.js'
 import { testClientConfig } from '../helpers/client-config.js'
 import { testEveryoneCanMessageEveryone } from './common.js'
 
@@ -56,6 +59,32 @@ const CASES:[string, (t:any, impl:CiphersuiteImpl,
     ['a forged commit applying a capability-failing Add is refused',
         forgedAddRefused],
 ]
+
+// Whether every member supports a GroupContextExtensions proposal's
+// required capabilities is a commit-time question too: a Remove in the
+// same commit can take out the member who lacks them.
+const GCE_CASES:typeof CASES = [
+    ['a GCE requiring a capability one member lacks is stored on ' +
+        'receipt and committed with a Remove of that member', gceStored],
+]
+
+for (const cs of testCiphersuites()) {
+    for (const [name, run] of GCE_CASES) {
+        test(name + ' - ' + cs, async (t) => {
+            try {
+                const impl = await getCipherSuite(getCiphersuiteFromName(cs))
+                await run(t, impl, cs)
+            } catch (error:any) {
+                if (error?.name === 'NotSupportedError' ||
+                    error?.name === 'DependencyError') {
+                    t.comment(`Skipping ${cs}: ${skipReason(error)}`)
+                    return
+                }
+                throw error
+            }
+        })
+    }
+}
 
 for (const cs of sampleCiphersuites()) {
     for (const [name, run] of CASES) {
@@ -213,6 +242,53 @@ async function forgedAddRefused (
     t.ok(err instanceof ValidationError,
         'a forged Add failing the requirement, with no GCE, is a ' +
         'ValidationError')
+}
+
+async function gceStored (
+    t:any,
+    impl:CiphersuiteImpl,
+    cs:CiphersuiteName,
+) {
+    // charlie meets the current requirement (A) but lacks B
+    const [alice, bob] = await twoMemberGroup(impl, cs)
+    const charlie = await keyPackage('charlie', [EXT_A], impl, cs)
+    const added = await createCommit({ state: alice!, cipherSuite: impl }, {
+        extraProposals: [add(charlie.publicPackage)],
+    })
+    let group = [
+        added.newState,
+        await receive(added.commit, bob!, impl),
+        await joinGroup(
+            added.welcome!,
+            charlie.publicPackage,
+            charlie.privatePackage,
+            emptyPskIndex,
+            impl,
+            added.newState.ratchetTree,
+            undefined,
+            testClientConfig,
+        ),
+    ]
+
+    group = await broadcastProposal(group, 1,
+        gce([requiredCapabilities([EXT_B])]), impl)
+    t.ok(group.every((s) => Object.keys(s.unappliedProposals).length === 1),
+        'every member stores the GCE, charlie included')
+
+    const result = await createCommit(
+        { state: group[0]!, cipherSuite: impl },
+        {
+            extraProposals: [
+                { proposalType: 'remove', remove: { removed: 2 } },
+            ],
+        },
+    )
+    const bobNext = await receive(result.commit, group[1]!, impl)
+    const charlieNext = await receive(result.commit, group[2]!, impl)
+    t.equal(charlieNext.groupActiveState.kind, 'removedFromGroup',
+        'charlie is removed')
+    t.equal(leafCount(result.newState), 2, 'charlie leaves the tree')
+    await everyoneAdvanced(t, group[0]!, [result.newState, bobNext], impl)
 }
 
 /** alice at leaf 0 and bob at leaf 1, both supporting A and B. */

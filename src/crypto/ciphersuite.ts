@@ -25,7 +25,7 @@ export const ciphersuites = {
     // Experimental/non-standard suites. These are not IANA-registered and
     // use the private-use range (0xF000-0xFFFF) so they can never collide
     // with a future standard allocation. The code points follow ts-mls
-    // 2.x (0xf007-0xf012, in this order) so post-quantum groups
+    // 2.x (0xf007-0xf018, in this order) so post-quantum groups
     // interoperate with it; do not renumber them independently.
     MLS_128_MLKEM512_AES128GCM_SHA256_Ed25519: 0xf007,
     MLS_128_MLKEM512_CHACHA20POLY1305_SHA256_Ed25519: 0xf008,
@@ -39,6 +39,14 @@ export const ciphersuites = {
     MLS_256_MLKEM1024_CHACHA20POLY1305_SHA512_MLDSA87: 0xf010,
     MLS_256_XWING_AES256GCM_SHA512_MLDSA87: 0xf011,
     MLS_256_XWING_CHACHA20POLY1305_SHA512_MLDSA87: 0xf012,
+    // Added in ts-mls 2.0.0. 0xf017 pairs AES-256-GCM with HKDF-SHA256;
+    // that is upstream's definition, copied as written.
+    MLS_256_XWING_AES128GCM_SHA256_Ed25519: 0xf013,
+    MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519: 0xf014,
+    MLS_256_XWING_AES128GCM_SHA256_MLDSA44: 0xf015,
+    MLS_256_XWING_CHACHA20POLY1305_SHA256_MLDSA44: 0xf016,
+    MLS_256_XWING_AES256GCM_SHA256_MLDSA65: 0xf017,
+    MLS_256_XWING_CHACHA20POLY1305_SHA256_MLDSA65: 0xf018,
 } as const
 
 export type CiphersuiteName = keyof typeof ciphersuites
@@ -280,5 +288,65 @@ const ciphersuiteValues:Record<CiphersuiteId, Ciphersuite> = {
         },
         signature: 'ML-DSA-87',
         name: 'MLS_256_XWING_CHACHA20POLY1305_SHA512_MLDSA87',
+    },
+    0xf013: {
+        hash: 'SHA-256',
+        hpke: {
+            kem: 'X-Wing',
+            aead: 'AES128GCM',
+            kdf: 'HKDF-SHA256',
+        },
+        signature: 'Ed25519',
+        name: 'MLS_256_XWING_AES128GCM_SHA256_Ed25519',
+    },
+    0xf014: {
+        hash: 'SHA-256',
+        hpke: {
+            kem: 'X-Wing',
+            aead: 'CHACHA20POLY1305',
+            kdf: 'HKDF-SHA256',
+        },
+        signature: 'Ed25519',
+        name: 'MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519',
+    },
+    0xf015: {
+        hash: 'SHA-256',
+        hpke: {
+            kem: 'X-Wing',
+            aead: 'AES128GCM',
+            kdf: 'HKDF-SHA256',
+        },
+        signature: 'ML-DSA-44',
+        name: 'MLS_256_XWING_AES128GCM_SHA256_MLDSA44',
+    },
+    0xf016: {
+        hash: 'SHA-256',
+        hpke: {
+            kem: 'X-Wing',
+            aead: 'CHACHA20POLY1305',
+            kdf: 'HKDF-SHA256',
+        },
+        signature: 'ML-DSA-44',
+        name: 'MLS_256_XWING_CHACHA20POLY1305_SHA256_MLDSA44',
+    },
+    0xf017: {
+        hash: 'SHA-256',
+        hpke: {
+            kem: 'X-Wing',
+            aead: 'AES256GCM',
+            kdf: 'HKDF-SHA256',
+        },
+        signature: 'ML-DSA-65',
+        name: 'MLS_256_XWING_AES256GCM_SHA256_MLDSA65',
+    },
+    0xf018: {
+        hash: 'SHA-256',
+        hpke: {
+            kem: 'X-Wing',
+            aead: 'CHACHA20POLY1305',
+            kdf: 'HKDF-SHA256',
+        },
+        signature: 'ML-DSA-65',
+        name: 'MLS_256_XWING_CHACHA20POLY1305_SHA256_MLDSA65',
     },
 } as const

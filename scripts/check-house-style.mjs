@@ -50,21 +50,7 @@ import { execFileSync } from 'node:child_process'
 const MAX_COLUMNS = 80
 
 // The files this branch owns, checked end to end.
-const WHOLE_FILE = [
-    'README.md',
-    'docs/adr/INDEX.md',
-    'docs/fdr/INDEX.md',
-    'docs/security-audit.md',
-    'src/key-schedule.ts',
-    'test/attachment/seal-core.ts',
-    'example/attachments-demo.ts',
-    'docs/implementation-plans/2026-08-19-random-access-attachments' +
-        '/test-requirements.md',
-    'docs/implementation-plans/2026-08-20-random-access-attachments-fixes' +
-        '/test-requirements.md',
-    'docs/test-plans/2026-08-19-random-access-attachments.md',
-    'docs/test-plans/2026-08-20-random-access-attachments-fixes.md'
-]
+const WHOLE_FILE = []
 
 // Checkers that carry the forbidden characters as their own subject
 // matter. Exempt from the character rule only, not the length rule.

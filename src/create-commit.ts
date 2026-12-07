@@ -1,4 +1,4 @@
-import { consumedSecrets } from './consumed.js'
+import { consumedSecrets, droppedSecrets } from './consumed.js'
 import { emptyUnappliedProposals } from './unapplied-proposals.js'
 import type {
     ClientState,
@@ -15,7 +15,14 @@ import {
     validateProposalOnReceipt,
     requiredCapabilitiesError,
     validateHpkePublicKey,
-    validateLeafNodeUpdateOrCommit
+    validateLeafNodeUpdateOrCommit,
+    validateNoDuplicatePskIds,
+    validatePskNonce,
+    customProposalTypeListedByAll,
+    groupContextExtensionsError,
+    postMutationLeafCapabilities,
+    summarizeLeaves,
+    type LeafSummary,
 } from './client-state.js'
 import type { AuthenticatedContentCommit } from './authenticated-content.js'
 import type { CiphersuiteImpl } from './crypto/ciphersuite.js'
@@ -50,10 +57,16 @@ import { protectPublicMessage } from './message-protection-public.js'
 import { pathToPathSecrets } from './path-secrets.js'
 import type { PrivateKeyPath } from './private-key-path.js'
 import { mergePrivateKeyPaths, pruneBlankedNodes, updateLeafKey, toPrivateKeyPath } from './private-key-path.js'
-import type { Proposal, ProposalExternalInit } from './proposal.js'
+import type {
+    Proposal,
+    ProposalExternalInit,
+    ProposalPSK,
+} from './proposal.js'
 import { encodeProposal } from './proposal.js'
 import type { ProposalOrRef } from './proposal-or-ref-type.js'
 import type { PskIndex } from './psk-index.js'
+import { accumulatePskSecret } from './psk-index.js'
+import type { PreSharedKeyID } from './presharedkey.js'
 import type { RatchetTree } from './ratchet-tree.js'
 import {
     addLeafNode,
@@ -92,6 +105,7 @@ import type { ClientConfig } from './client-config.js'
 import { defaultClientConfig } from './client-config.js'
 import type { Extension } from './extension.js'
 import { extensionsSupportedByCapabilities } from './extension.js'
+import type { LeafNode } from './leaf-node.js'
 import type { LeafNodePatch } from './leaf-node-patch.js'
 import { resolveLeafNodePatch } from './leaf-node-patch.js'
 
@@ -113,10 +127,32 @@ export interface CreateCommitResult {
     commit:MLSMessage
     /**
      * The secret buffers the input state references and `newState` does
-     * not. Wipe them once `newState` is persisted; the input state is
-     * unusable afterwards.
+     * not. Wipe them once `newState` is persisted, the path for a commit
+     * the delivery service accepted. For a rejected commit, use
+     * `newStateOnReject` and `consumedOnReject` instead.
      */
     consumed:Uint8Array[]
+    /**
+     * The state to continue the current epoch with if the delivery
+     * service rejects `commit`: the input state with the handshake
+     * ratchet advanced past the generation `commit` used, so the next
+     * handshake message never reuses its key and nonce. It keeps the
+     * pending Update keys and unapplied proposals, since the epoch did
+     * not change. For a commit sent as a public message no ratchet
+     * moved, and its contents equal the input state's.
+     *
+     * Do not keep using the input state itself after sending a private
+     * message commit.
+     */
+    newStateOnReject:ClientState
+    /**
+     * The secret buffers to wipe once `newStateOnReject` is persisted:
+     * the secrets this commit created for the new epoch, and the
+     * handshake ratchet secret it advanced past, none of which
+     * `newStateOnReject` references. A signature key the caller
+     * supplied in `leafNodePatch` is never listed.
+     */
+    consumedOnReject:Uint8Array[]
 }
 
 export interface CreateCommitOptions {
@@ -268,7 +304,7 @@ export async function createCommit (context:MLSContext, options?:CreateCommitOpt
         confirmationTag,
     }
 
-    const [commit] = await protectCommit(
+    const [commit, secretTreeOnReject] = await protectCommit(
         wireAsPublicMessage,
         state,
         authenticatedData,
@@ -346,6 +382,14 @@ export async function createCommit (context:MLSContext, options?:CreateCommitOpt
         clientConfig: state.clientConfig,
     }
 
+    // the epoch did not change, so everything but the handshake ratchet
+    // the commit advanced stays as the input state has it
+    const newStateOnReject:ClientState = {
+        ...state,
+        secretTree: secretTreeOnReject,
+    }
+    const suppliedKey = patch?.signature?.signKey
+
     const welcomeMessage:MLSMessage | undefined = welcome === undefined ?
         undefined :
         { version: 'mls10', wireformat: 'mls_welcome', welcome }
@@ -356,6 +400,12 @@ export async function createCommit (context:MLSContext, options?:CreateCommitOpt
         welcomeMessage,
         commit,
         consumed: consumedSecrets(state, newState),
+        newStateOnReject,
+        consumedOnReject: droppedSecrets(
+            [state, newState],
+            newStateOnReject,
+            suppliedKey instanceof Uint8Array ? [suppliedKey] : [],
+        ),
     }
 }
 
@@ -380,7 +430,13 @@ function bundleAllProposals (
  * of one leaf names a blank leaf), when it Updates a leaf being removed
  * or the committer's own leaf, or when it repeats a kept proposal.
  * Removes are placed first because every other check depends on which
- * leaves they blank. A dropped proposal is simply not committed; the
+ * leaves they blank. A custom proposal is dropped when the committer's
+ * own configuration does not support its type, or when some member left
+ * after the kept Removes does not list it (the rule receivers apply). At
+ * most one GroupContextExtensions proposal is kept: none if
+ * `extraProposals` carries one, else the first pending one, dropped if a
+ * member left after the kept Removes and Updates does not support it. A
+ * dropped proposal is simply not committed; the
  * committed state starts the new epoch with no pending proposals.
  */
 async function filterPendingProposals (
@@ -399,10 +455,19 @@ async function filterPendingProposals (
     const removed = new Set<number>()
     const seen = new Set<string>()
     const kept:[string, Proposal][] = []
+    const keptUpdates:{ senderLeafIndex?:number, leafNode:LeafNode }[] = []
+    // RFC 9420 12.2: one GroupContextExtensions proposal per commit, and a
+    // by-value one takes the place
+    let gceTaken = extraProposals.some(
+        (p) => p.proposalType === 'group_context_extensions')
 
     for (const [ref, { proposal, senderLeafIndex }] of ordered) {
         const encoded = bytesToBase64(encodeProposal(proposal))
         if (seen.has(encoded)) continue
+        if (proposal.proposalType === 'group_context_extensions' &&
+            gceTaken) {
+            continue
+        }
 
         if (proposal.proposalType === 'update' &&
             (senderLeafIndex === own ||
@@ -424,10 +489,26 @@ async function filterPendingProposals (
             removed.add(proposal.remove.removed)
             tree = removeLeafNode(tree, toLeafIndex(proposal.remove.removed))
         }
+        if (proposal.proposalType === 'update') {
+            keptUpdates.push(
+                { senderLeafIndex, leafNode: proposal.update.leafNode })
+        }
+        if (proposal.proposalType === 'group_context_extensions') {
+            gceTaken = true
+        }
 
         seen.add(encoded)
         kept.push([ref, proposal])
     }
+
+    // The kept GroupContextExtensions proposal is held to the rule
+    // receivers apply, against the members the kept Removes and Updates
+    // leave (`tree` already has the Removes blanked).
+    const remaining = postMutationLeafCapabilities(tree, [], keptUpdates)
+    const valid = kept.filter(([, p]) =>
+        p.proposalType !== 'group_context_extensions' ||
+        groupContextExtensionsError(
+            p.groupContextExtensions.extensions, remaining) === undefined)
 
     // The receipt check leaves required capabilities to commit time, so
     // an Add or Update is held to the requirement this commit sets: its
@@ -435,10 +516,24 @@ async function filterPendingProposals (
     // current one.
     const extensions = extensionsAfterCommit(
         state.groupContext.extensions,
-        [...kept.map(([, p]) => p), ...extraProposals],
+        [...valid.map(([, p]) => p), ...extraProposals],
     )
 
-    return kept
+    // One summary of the current tree serves every custom proposal, built
+    // only when one is pending.
+    const removedLeaves = [...removed]
+    let summary:LeafSummary | undefined
+    const leaves = ():LeafSummary => {
+        summary ??= summarizeLeaves(state.ratchetTree)
+        return summary
+    }
+    return valid
+        .filter(([, p]) => typeof p.proposalType !== 'number' || (
+            state.clientConfig.supportedCustomProposalTypes
+                .includes(p.proposalType) &&
+            customProposalTypeListedByAll(
+                p.proposalType, state.ratchetTree, removedLeaves, leaves())
+        ))
         .filter(([, p]) => {
             const leaf = p.proposalType === 'add' ?
                 p.add.keyPackage.leafNode :
@@ -737,6 +832,50 @@ export async function applyUpdatePathSecret (
         'No overlap between provided private keys and update path')
 }
 
+/**
+ * PreSharedKeys an external joiner folds into its external commit.
+ *
+ * `pskIds` become PreSharedKey proposals, in this order, after the
+ * external_init proposal. Each must be an external PSK: a joiner holds
+ * no prior state of the group, so it has no resumption PSK to offer.
+ * `externalPsks` holds the secret for each id, keyed by the base64 of
+ * its `pskId`, as `makePskIndex` reads it. Every member processing the
+ * commit needs the same secrets in its own PSK index.
+ */
+export interface ExternalJoinPsks {
+    pskIds:PreSharedKeyID[]
+    externalPsks:Record<string, Uint8Array>
+}
+
+/**
+ * The PreSharedKey proposals for an external commit, refusing any id
+ * no member could accept: a resumption PSK, a nonce that is not KDF.Nh
+ * bytes, or the same id twice.
+ */
+function externalJoinPskProposals (
+    pskIds:PreSharedKeyID[],
+    cs:CiphersuiteImpl,
+):ProposalPSK[] {
+    for (const id of pskIds) {
+        if (id.psktype !== 'external') {
+            throw new UsageError(
+                'An external join can carry only external PSKs: ' +
+                'the joiner holds no prior state of the group',
+            )
+        }
+        throwIfDefined(validatePskNonce(id, cs))
+    }
+
+    const proposals = pskIds.map((preSharedKeyId):ProposalPSK => ({
+        proposalType: 'psk',
+        psk: { preSharedKeyId },
+    }))
+    throwIfDefined(
+        validateNoDuplicatePskIds(proposals.map((proposal) => ({ proposal }))),
+    )
+    return proposals
+}
+
 export async function joinGroupExternal (
     groupInfo:GroupInfo,
     keyPackage:KeyPackage,
@@ -746,7 +885,18 @@ export async function joinGroupExternal (
     tree?:RatchetTree,
     clientConfig:ClientConfig = defaultClientConfig,
     authenticatedData:Uint8Array = new Uint8Array(),
+    psks:ExternalJoinPsks = { pskIds: [], externalPsks: {} },
 ) {
+    // the PSKs first: a refused id or a missing secret stops the join
+    // before any of the GroupInfo is read
+    const pskProposals = externalJoinPskProposals(psks.pskIds, cs)
+    const [pskSecret] = await accumulatePskSecret(
+        psks.pskIds,
+        makePskIndex(undefined, psks.externalPsks),
+        cs,
+        new Uint8Array(cs.kdf.size),
+    )
+
     const externalPub = groupInfo.extensions.find((ex) => ex.extensionType === 'external_pub')
 
     if (externalPub === undefined) throw new UsageError('Could not find external_pub extension')
@@ -854,12 +1004,16 @@ export async function joinGroupExternal (
         proposalType: 'external_init',
         externalInit: { kemOutput: enc },
     }
-    const proposals:Proposal[] =
-        formerLeafIndex !== undefined
-            ? [{ proposalType: 'remove', remove: { removed: formerLeafIndex } }, externalInitProposal]
-            : [externalInitProposal]
-
-    const pskSecret = new Uint8Array(cs.kdf.size)
+    const proposals:Proposal[] = [
+        ...(formerLeafIndex !== undefined ?
+            [{
+                proposalType: 'remove',
+                remove: { removed: formerLeafIndex },
+            } as const] :
+            []),
+        externalInitProposal,
+        ...pskProposals,
+    ]
 
     const { signature, framedContent } = await createContentCommitSignature(
         groupInfo.groupContext,

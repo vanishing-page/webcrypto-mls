@@ -24,7 +24,6 @@ import type { ResolvedLeafNodePatch } from './leaf-node-patch.js'
 import { calculateParentHash } from './parent-hash.js'
 import type { RatchetTree } from './ratchet-tree.js'
 import {
-    filteredDirectPath,
     filteredDirectPathAndCopathResolution,
     getHpkePublicKey
 } from './ratchet-tree.js'
@@ -348,6 +347,9 @@ export async function applyUpdatePath (
     senderLeafIndex:LeafIndex,
     path:UpdatePath,
     h:Hash,
+    // the leaves this commit adds, left out of each copath resolution as
+    // the sender leaves them out (see createUpdatePath)
+    excludeNodes:NodeIndex[],
     isExternal:boolean = false,
 ):Promise<RatchetTree> {
     // if this is an external commit, the leaf node did not exist prior
@@ -403,14 +405,29 @@ export async function applyUpdatePath (
 
     copy[leafToNodeIndex(senderLeafIndex)] = { nodeType: 'leaf', leaf: path.leafNode }
 
-    const reverseFilteredDirectPath = filteredDirectPath(senderLeafIndex, tree).reverse()
+    const fdp = filteredDirectPathAndCopathResolution(senderLeafIndex, tree)
+
+    if (path.nodes.length !== fdp.length) {
+        throw new ValidationError('Invalid length of UpdatePath')
+    }
+
+    // every node, not only the one this receiver decrypts from: a member
+    // that checked only its own node would accept a path short in another
+    // member's subtree that the other member refuses, forking the group
+    for (const [i, { resolution }] of fdp.entries()) {
+        const expected = filterNewLeaves(resolution, excludeNodes).length
+        if (path.nodes[i]!.encryptedPathSecret.length !== expected) {
+            throw new ValidationError(
+                'UpdatePathNode encrypted_path_secret count does not ' +
+                'match the copath resolution',
+            )
+        }
+    }
+
+    const reverseFilteredDirectPath = fdp.map((n) => n.nodeIndex).reverse()
 
     // need to call .slice here so as not to mutate the original
     const reverseUpdatePath = path.nodes.slice().reverse()
-
-    if (reverseUpdatePath.length !== reverseFilteredDirectPath.length) {
-        throw new ValidationError('Invalid length of UpdatePath')
-    }
 
     for (const [level, nodeIndex] of reverseFilteredDirectPath.entries()) {
         const parentHash = await calculateParentHash(copy, nodeIndex, h)

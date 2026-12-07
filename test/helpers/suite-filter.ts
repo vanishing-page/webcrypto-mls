@@ -22,15 +22,21 @@ import { ciphersuites } from '../../src/crypto/ciphersuite.js'
  *
  * Sharding deals suites out of this order round robin, so each shard
  * receives a mix of expensive and cheap ones rather than one shard
- * inheriting all four ML-DSA suites. The order comes from measuring the
- * suite: the four ML-DSA signature suites together are about half of the
- * total, and the smallest suite is roughly a tenth of the largest.
+ * inheriting all the ML-DSA suites. The order comes from measuring the
+ * suite: the ML-DSA signature suites are the most expensive, ML-DSA-87
+ * first, and the smallest suite is roughly a tenth of the largest. The
+ * ML-DSA-44 and -65 and the SHA-256 X-Wing suites were placed by their
+ * primitives' cost rather than measured.
  */
 const BY_COST:CiphersuiteName[] = [
     'MLS_256_XWING_AES256GCM_SHA512_MLDSA87',
     'MLS_256_XWING_CHACHA20POLY1305_SHA512_MLDSA87',
     'MLS_256_MLKEM1024_AES256GCM_SHA512_MLDSA87',
     'MLS_256_MLKEM1024_CHACHA20POLY1305_SHA512_MLDSA87',
+    'MLS_256_XWING_AES256GCM_SHA256_MLDSA65',
+    'MLS_256_XWING_CHACHA20POLY1305_SHA256_MLDSA65',
+    'MLS_256_XWING_AES128GCM_SHA256_MLDSA44',
+    'MLS_256_XWING_CHACHA20POLY1305_SHA256_MLDSA44',
     'MLS_256_DHKEMP521_AES256GCM_SHA512_P521',
     'MLS_256_DHKEMP384_AES256GCM_SHA384_P384',
     'MLS_256_DHKEMX448_CHACHA20POLY1305_SHA512_Ed448',
@@ -38,6 +44,8 @@ const BY_COST:CiphersuiteName[] = [
     'MLS_128_DHKEMP256_AES128GCM_SHA256_P256',
     'MLS_256_XWING_AES256GCM_SHA512_Ed25519',
     'MLS_256_XWING_CHACHA20POLY1305_SHA512_Ed25519',
+    'MLS_256_XWING_AES128GCM_SHA256_Ed25519',
+    'MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519',
     'MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519',
     'MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519',
     'MLS_256_MLKEM768_AES256GCM_SHA384_Ed25519',
@@ -54,7 +62,7 @@ const BY_COST:CiphersuiteName[] = [
  *
  * This is for tests whose cost is out of proportion to what a second
  * ciphersuite would tell us -- a group lifecycle exercises tree and epoch
- * handling, not the primitives, so running it nineteen times mostly buys
+ * handling, not the primitives, so running it twenty-five times mostly buys
  * a slower CI job.
  */
 export const REPRESENTATIVE:CiphersuiteName[] = [

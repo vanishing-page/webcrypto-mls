@@ -66,6 +66,15 @@ export function leafWidth (nodeWidth:number):number {
     return nodeWidth === 0 ? 0 : (nodeWidth - 1) / 2 + 1
 }
 
+/**
+ * Whether `n` names a leaf of a tree `nodeWidth` nodes wide. A number
+ * read from a peer or a caller-built tree must pass this before any
+ * index arithmetic runs on it.
+ */
+export function isLeafIndexInRange (n:number, nodeWidth:number):boolean {
+    return Number.isInteger(n) && n >= 0 && n < leafWidth(nodeWidth)
+}
+
 export function nodeWidth (leafWidth:number):number {
     return leafWidth === 0 ? 0 : 2 * (leafWidth - 1) + 1
 }

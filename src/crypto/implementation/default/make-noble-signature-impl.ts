@@ -1,5 +1,6 @@
 import { DependencyError, UsageError } from '../../../mls-error.js'
 import type { SignatureAlgorithm, Signature } from '../../signature.js'
+import { hasSignatureLengths } from '../../signature.js'
 import {
     isSmallOrderEd25519,
     isSmallOrderEd448,
@@ -15,6 +16,9 @@ export async function makeNobleSignatureImpl (alg:SignatureAlgorithm):Promise<Si
                         return ed25519.sign(message, signKey as Uint8Array)
                     },
                     async verify (publicKey, message, signature) {
+                        if (!hasSignatureLengths(alg, publicKey, signature)) {
+                            return false
+                        }
                         // strict RFC 8032, matching WebCrypto (M4)
                         if (isSmallOrderEd25519(publicKey)) return false
                         return ed25519.verify(signature, message, publicKey,
@@ -42,6 +46,9 @@ export async function makeNobleSignatureImpl (alg:SignatureAlgorithm):Promise<Si
                         return ed448.sign(message, signKey as Uint8Array)
                     },
                     async verify (publicKey, message, signature) {
+                        if (!hasSignatureLengths(alg, publicKey, signature)) {
+                            return false
+                        }
                         if (isSmallOrderEd448(publicKey)) return false
                         return ed448.verify(signature, message, publicKey,
                             { zip215: false })
@@ -74,6 +81,11 @@ export async function makeNobleSignatureImpl (alg:SignatureAlgorithm):Promise<Si
                         )
                     },
                     async verify (publicKey, message, signature) {
+                        // the DER signature is left to noble, which
+                        // returns false for a bad encoding
+                        if (!hasSignatureLengths(alg, publicKey, signature)) {
+                            return false
+                        }
                         return p256.verify(signature, message, publicKey, { prehash: true, format: 'der', lowS: false })
                     },
                     async keygen () {
@@ -103,6 +115,11 @@ export async function makeNobleSignatureImpl (alg:SignatureAlgorithm):Promise<Si
                         )
                     },
                     async verify (publicKey, message, signature) {
+                        // the DER signature is left to noble, which
+                        // returns false for a bad encoding
+                        if (!hasSignatureLengths(alg, publicKey, signature)) {
+                            return false
+                        }
                         return p384.verify(signature, message, publicKey, { prehash: true, format: 'der', lowS: false })
                     },
                     async keygen () {
@@ -132,6 +149,11 @@ export async function makeNobleSignatureImpl (alg:SignatureAlgorithm):Promise<Si
                         )
                     },
                     async verify (publicKey, message, signature) {
+                        // the DER signature is left to noble, which
+                        // returns false for a bad encoding
+                        if (!hasSignatureLengths(alg, publicKey, signature)) {
+                            return false
+                        }
                         return p521.verify(signature, message, publicKey, { prehash: true, format: 'der', lowS: false })
                     },
                     async keygen () {
@@ -147,19 +169,34 @@ export async function makeNobleSignatureImpl (alg:SignatureAlgorithm):Promise<Si
                     "Optional dependency '@noble/curves' is not installed. Please install it to use this feature.",
                 )
             }
+        case 'ML-DSA-44':
+        case 'ML-DSA-65':
         case 'ML-DSA-87':
             try {
-                const { ml_dsa87: mlDsa87 } = await import('@noble/post-quantum/ml-dsa.js')
+                const mod = await import('@noble/post-quantum/ml-dsa.js')
+                const mlDsa = alg === 'ML-DSA-44' ?
+                    mod.ml_dsa44 :
+                    alg === 'ML-DSA-65' ?
+                        mod.ml_dsa65 :
+                        mod.ml_dsa87
                 return {
                     async sign (signKey, message) {
-                        return mlDsa87.sign(message, signKey as Uint8Array)
+                        return mlDsa.sign(message, signKey as Uint8Array)
                     },
                     async verify (publicKey, message, signature) {
-                        return mlDsa87.verify(signature, message, publicKey)
+                        if (!hasSignatureLengths(alg, publicKey, signature)) {
+                            return false
+                        }
+                        return mlDsa.verify(signature, message, publicKey)
                     },
                     async keygen () {
-                        const keys = mlDsa87.keygen(crypto.getRandomValues(new Uint8Array(32)))
-                        return { signKey: keys.secretKey, publicKey: keys.publicKey }
+                        const keys = mlDsa.keygen(
+                            crypto.getRandomValues(new Uint8Array(32))
+                        )
+                        return {
+                            signKey: keys.secretKey,
+                            publicKey: keys.publicKey
+                        }
                     },
                     async importSignatureKey (seed) {
                         return seed

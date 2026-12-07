@@ -409,13 +409,15 @@ Four more defaults worth knowing about:
   the wire regardless.
 
 * **`validateLifetimeOnReceive` defaults to `true`.** A KeyPackage leaf
-  node's lifetime window is checked both when this client generates it
-  and when it arrives from a peer, so an expired or improbably
-  long-lived peer credential is rejected rather than silently accepted.
+  node's lifetime window is checked against the current time both when
+  this client generates it and when it arrives from a peer, so an
+  expired peer credential is rejected rather than silently accepted.
   That check reads the local clock, so a client whose clock is badly
   wrong will refuse otherwise-valid peers; set
   `validateLifetimeOnReceive: false` in `LifetimeConfig` to opt out and
-  check only the leaf nodes this client generated.
+  run the clock check only on the leaf nodes this client generated. A
+  window longer than `maximumTotalLifetime`, or one whose `notAfter`
+  precedes its `notBefore`, is refused either way.
 * **Identity continuity is your call.** MLS does not require the identity
   at a leaf to stay the same across an Update or a commit's `UpdatePath`.
   A leaf's self-signature binds only the group ID and the leaf index, so
@@ -843,6 +845,30 @@ const { newState, privateMessage, consumed } =
 await saveState(groupId, newState)  // persist first
 for (const buffer of consumed) buffer.fill(0)  // then wipe
 aliceState = newState  // the old state is unusable now
+```
+
+`createCommit` also returns a second pair for when the delivery service
+rejects the commit, because another member's commit won the epoch.
+Encrypting a commit as a private message advances your handshake
+ratchet, so do not go back to the state you passed in: it would encrypt
+your next handshake message under the key and nonce the rejected commit
+already used. Continue from `newStateOnReject` instead, the input state
+with that ratchet advanced. It stays in the current epoch and keeps
+your pending proposals. `consumedOnReject` lists the secrets the commit
+created for the new epoch, and the handshake secret it advanced past;
+wipe it once `newStateOnReject` is persisted. For a commit sent as a
+public message, `newStateOnReject` holds the same contents as the
+state you passed in.
+
+```ts
+const result = await createCommit({ state: aliceState, cipherSuite })
+const accepted = await deliveryService.send(result.commit)
+const next = accepted ? result.newState : result.newStateOnReject
+
+await saveState(groupId, next)
+const wipe = accepted ? result.consumed : result.consumedOnReject
+for (const buffer of wipe) buffer.fill(0)
+aliceState = next
 ```
 
 `branchGroup` and `reinitCreateNewGroup` always return an empty list.
@@ -1385,6 +1411,14 @@ A `CreateCommitResult`:
   when the commit adds no members.
 * `commit` -- the wire-format `MLSMessage` to send to the group. It can be
   handed directly to [`processMessage`](#processmessage) on the receiving end.
+* `consumed` -- the secrets to wipe once `newState` is persisted, on the
+  path where the group accepts the commit. See
+  [Deleting Secrets](#deleting-secrets).
+* `newStateOnReject` -- the state to continue the current epoch with if
+  the commit is rejected: the input state with the handshake ratchet the
+  commit advanced. Use it instead of the input state.
+* `consumedOnReject` -- the secrets to wipe once `newStateOnReject` is
+  persisted.
 
 
 ## Ratchet
@@ -1584,11 +1618,12 @@ npm i -S @noble/curves @noble/post-quantum @hpke/ml-kem @hpke/hybridkem-x-wing
 
 ### Post-quantum ciphersuites
 
-The twelve post-quantum ciphersuites (the `MLKEM` and `XWING` names in
-`ciphersuites`) are not IANA-registered. They use private-use code
-points, `0xf007` to `0xf012`, which are the ones ts-mls 2.x assigns to
+The eighteen post-quantum ciphersuites (the `MLKEM` and `XWING` names
+in `ciphersuites`) are not IANA-registered. They use private-use code
+points, `0xf007` to `0xf018`, which are the ones ts-mls 2.x assigns to
 the same names, so a post-quantum group can mix the two
-implementations.
+implementations. Signatures in these suites are Ed25519 or ML-DSA at
+one of three levels: ML-DSA-44, ML-DSA-65 or ML-DSA-87.
 
 Earlier releases numbered these suites `0xF001` to `0xF00C`. A
 KeyPackage, Welcome or GroupInfo encoded by one of those releases

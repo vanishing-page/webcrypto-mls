@@ -15,7 +15,11 @@ const content:FramedContentCommit = {
     commit: { proposals: [], path: undefined },
 }
 
-test('nextEpochContext treats interim_transcript_hash[0] as empty', async (t) => {
+// RFC 9420 11: the creator computes the epoch-0 confirmation tag over the
+// empty confirmed transcript hash, then the interim transcript hash from
+// that tag, as at every other epoch. OpenMLS and MLS++ do the same, so an
+// external commit at epoch 0 derives the epoch-1 secrets they do.
+test('nextEpochContext hashes the epoch-0 confirmation tag', async (t) => {
     const impl = await getCipherSuite(getCiphersuiteFromId(1))
 
     const groupContext:GroupContext = {
@@ -42,8 +46,11 @@ test('nextEpochContext treats interim_transcript_hash[0] as empty', async (t) =>
         impl.hash,
     )
 
+    // interim_transcript_hash[0] = Hash("" || opaque<V> tag), written out
+    // by hand: a one-byte tag takes a one-byte length prefix
+    const interim0 = await impl.hash.digest(new Uint8Array([1, 6]))
     const expectedConfirmedHash = await createConfirmedHash(
-        new Uint8Array(),
+        interim0,
         { wireformat: 'mls_public_message', content, signature },
         impl.hash,
     )
@@ -51,6 +58,7 @@ test('nextEpochContext treats interim_transcript_hash[0] as empty', async (t) =>
     t.deepEqual(
         updated.confirmedTranscriptHash,
         expectedConfirmedHash,
-        'confirmed_transcript_hash[1] should be derived from the empty interim_transcript_hash[0]',
+        'confirmed_transcript_hash[1] is derived from the ' +
+            'interim_transcript_hash[0] over the epoch-0 tag',
     )
 })

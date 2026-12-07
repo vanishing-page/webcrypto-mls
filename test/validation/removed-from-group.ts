@@ -30,7 +30,12 @@ import type { PrivateMessage } from '../../src/private-message.js'
 import type { MLSMessage } from '../../src/message.js'
 import { defaultLifetime } from '../../src/lifetime.js'
 import { defaultCapabilities } from '../../src/default-capabilities.js'
-import { sampleCiphersuites } from '../helpers/suite-filter.js'
+import {
+    sampleCiphersuites,
+    testCiphersuites
+} from '../helpers/suite-filter.js'
+import { forgePathlessCommit } from '../helpers/forge-commit.js'
+import { ValidationError } from '../../src/mls-error.js'
 import { testClientConfig } from '../helpers/client-config.js'
 
 function skippable (error:any):boolean {
@@ -190,4 +195,107 @@ async function removedClientRejectsTraffic (t:any, cipherSuite:CiphersuiteName) 
             impl,
         )
     }, /removed from the group/, 'an application message at the stale epoch is rejected')
+}
+
+// A commit that removes bob needs an UpdatePath, and bob refuses one
+// that lacks it before he looks at whether he was removed. The control
+// shows the forging helper's pathless commit is accepted when nothing
+// in it needs a path.
+for (const cs of testCiphersuites()) {
+    test('a removed client still refuses a commit missing its ' +
+        'required UpdatePath ' + cs, async (t) => {
+        try {
+            await pathlessRemoveRefused(t, cs as CiphersuiteName)
+        } catch (error:any) {
+            if (skippable(error)) {
+                t.comment(`Skipping ${cs}: ${skipReason(error)}`)
+                return
+            }
+            throw error
+        }
+    })
+}
+
+async function pathlessRemoveRefused (t:any, cipherSuite:CiphersuiteName) {
+    const impl = await getCipherSuite(getCiphersuiteFromName(cipherSuite))
+
+    const alice = await makeMember('alice', impl)
+    const bob = await makeMember('bob', impl)
+    const charlie = await makeMember('charlie', impl)
+    const dave = await makeMember('dave', impl)
+
+    const created = await createGroup(
+        new TextEncoder().encode('pathless-remove'),
+        alice.publicPackage,
+        alice.privatePackage,
+        [],
+        impl,
+        testClientConfig
+    )
+
+    const addResult = await createCommit(
+        { state: created, cipherSuite: impl },
+        {
+            extraProposals: [bob, charlie].map((kp) => ({
+                proposalType: 'add' as const,
+                add: { keyPackage: kp.publicPackage },
+            })),
+        },
+    )
+    const aliceGroup = addResult.newState
+    const bobGroup = await joinGroup(
+        addResult.welcome!,
+        bob.publicPackage,
+        bob.privatePackage,
+        emptyPskIndex,
+        impl,
+        aliceGroup.ratchetTree,
+        undefined,
+        testClientConfig
+    )
+
+    const addDave:ProposalAdd = {
+        proposalType: 'add',
+        add: { keyPackage: dave.publicPackage },
+    }
+    const removeBob:ProposalRemove = {
+        proposalType: 'remove',
+        remove: { removed: bobGroup.privatePath.leafIndex },
+    }
+
+    // control: a pathless Add-only commit is honest, and bob accepts it
+    const control = await forgePathlessCommit(aliceGroup, [addDave], impl)
+    const accepted = await processMessage(
+        control,
+        bobGroup,
+        makePskIndex(bobGroup, {}),
+        acceptAll,
+        impl,
+    )
+    t.ok(
+        accepted.kind === 'newState' &&
+            accepted.newState.groupContext.epoch ===
+                bobGroup.groupContext.epoch + 1n,
+        'bob accepts a pathless Add-only commit'
+    )
+
+    const forged = await forgePathlessCommit(
+        aliceGroup,
+        [removeBob, addDave],
+        impl
+    )
+    let refused:unknown
+    try {
+        await processMessage(
+            forged,
+            bobGroup,
+            makePskIndex(bobGroup, {}),
+            acceptAll,
+            impl,
+        )
+    } catch (error) {
+        refused = error
+    }
+    t.ok(refused instanceof ValidationError,
+        'bob refuses a Remove(bob) commit with no UpdatePath')
 }

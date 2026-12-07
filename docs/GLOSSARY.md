@@ -460,7 +460,7 @@ baseline and the best bet for interop.
 **Private-use ciphersuite** -- The experimental post-quantum suites this
 package adds in the `0xF000`-`0xFFFF` range. Not IANA-registered, so they can
 never collide with a future standard allocation. Their code points,
-`0xf007`-`0xf012`, follow ts-mls 2.x, so they interoperate with it and with
+`0xf007`-`0xf018`, follow ts-mls 2.x, so they interoperate with it and with
 no other MLS implementation. Earlier releases numbered them
 `0xF001`-`0xF00C`; a post-quantum group created before the upgrade has to be
 recreated.
@@ -592,10 +592,12 @@ and 200. A retention count of `0` means retain nothing, not retain everything.
 ([`src/key-retention-config.ts`](../src/key-retention-config.ts))
 
 **`LifetimeConfig`** -- A cap on how long a key package lifetime window may
-span (`maximumTotalLifetime`, default one month), and whether to enforce that
-window on leaf nodes received from peers as well as ones generated locally
-(`validateLifetimeOnReceive`, default `true`; set it to `false` only to opt
-out, e.g. when the local clock cannot be trusted).
+span (`maximumTotalLifetime`, default one month), and whether to check the
+current time against that window on leaf nodes received from peers as well
+as ones generated locally (`validateLifetimeOnReceive`, default `true`; set
+it to `false` only to opt out, e.g. when the local clock cannot be trusted).
+The cap, and the rule that `notAfter` is not before `notBefore`, apply to
+every key package leaf either way.
 ([`src/lifetime-config.ts`](../src/lifetime-config.ts))
 
 **`PaddingConfig`** -- Either `padUntilLength` (pad short messages up to a

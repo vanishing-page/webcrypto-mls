@@ -26,6 +26,9 @@ const ignoreLifetimeConfig:ClientConfig = {
     ...testClientConfig,
     lifetimeConfig: {
         ...defaultLifetimeConfig,
+        // the vectors' windows run far longer than one month, and the
+        // window's length is checked even with the clock check off
+        maximumTotalLifetime: 2n ** 64n - 1n,
         validateLifetimeOnReceive: false,
     },
 }
@@ -126,8 +129,9 @@ async function testPassiveClientScenario (t:any, data:MlsGroupState, impl:Cipher
         {},
     )
     // The RFC test vectors carry fixed KeyPackages whose lifetime windows
-    // expired long ago, so replaying them means opting out of the
-    // `validateLifetimeOnReceive` default.
+    // expired long ago or run far past one month, so replaying them means
+    // opting out of the `validateLifetimeOnReceive` default and raising
+    // `maximumTotalLifetime`.
     let state = await joinGroup(
         welcome[0].welcome,
         kp[0].keyPackage,

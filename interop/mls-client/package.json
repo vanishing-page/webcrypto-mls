@@ -1,0 +1,24 @@
+{
+  "name": "webcrypto-mls-interop-client",
+  "version": "0.0.0",
+  "private": true,
+  "description": "gRPC adapter exposing the built package to the MLS WG interop test runner",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "interop": "node src/run.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.14.3",
+    "@grpc/proto-loader": "^0.8.0",
+    "@vanishing.page/webcrypto-mls": "file:../.."
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.3",
+    "typescript": "^7.0.2"
+  }
+}

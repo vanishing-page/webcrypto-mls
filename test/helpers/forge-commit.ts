@@ -16,15 +16,21 @@ import type {
 } from '../../src/key-package.js'
 import { initializeEpoch } from '../../src/key-schedule.js'
 import { signLeafNodeKeyPackage } from '../../src/leaf-node.js'
-import { addLeafNode } from '../../src/ratchet-tree.js'
+import { addLeafNode, removeLeafNode } from '../../src/ratchet-tree.js'
+import type { ProposalAdd, ProposalRemove } from '../../src/proposal.js'
+import { toLeafIndex } from '../../src/treemath.js'
 import { treeHashRoot } from '../../src/tree-hash.js'
 import { encryptGroupInfo, encryptGroupSecrets } from '../../src/welcome.js'
 import type { Welcome } from '../../src/welcome.js'
-import type { MLSMessage } from '../../src/message.js'
+import type {
+    MLSMessage,
+    MlsPublicMessage
+} from '../../src/message.js'
 
 // Forging helpers for receive-side tests: each builds what an honest
 // sender would, minus the sender-side check that would refuse it. A
-// suite that uses one needs its own honest control (see AGENTS.md).
+// suite that uses one needs its own honest control (see
+// docs/agents/testing.md).
 
 /**
  * Re-mint a KeyPackage around a chosen leaf encryption key, signed by its
@@ -156,4 +162,80 @@ export async function forgeAddCommit (
             encryptedGroupInfo,
         },
     }
+}
+
+/**
+ * A commit from `state` that carries `proposals` by value and no
+ * UpdatePath, as a public message. The new tree applies the Removes and
+ * then the Adds, the way a receiver does, so the epoch, the signature,
+ * the membership tag and the confirmation tag are all consistent: an
+ * Add-only commit is honest, and any other is wrong only in lacking the
+ * path its proposals require.
+ */
+export async function forgePathlessCommit (
+    state:ClientState,
+    proposals:(ProposalAdd | ProposalRemove)[],
+    impl:CiphersuiteImpl,
+):Promise<MLSMessage & MlsPublicMessage> {
+    let tree = state.ratchetTree
+    for (const p of proposals) {
+        if (p.proposalType === 'remove') {
+            tree = removeLeafNode(tree, toLeafIndex(p.remove.removed))
+        }
+    }
+    for (const p of proposals) {
+        if (p.proposalType === 'add') {
+            [tree] = addLeafNode(tree, p.add.keyPackage.leafNode)
+        }
+    }
+
+    const { signature, framedContent } = await createContentCommitSignature(
+        state.groupContext,
+        'mls_public_message',
+        {
+            proposals: proposals.map((proposal) => ({
+                proposalOrRefType: 'proposal' as const,
+                proposal,
+            })),
+            path: undefined,
+        },
+        { senderType: 'member', leafIndex: state.privatePath.leafIndex },
+        new Uint8Array(),
+        state.signaturePrivateKey,
+        impl.signature,
+    )
+    const groupContext = await nextEpochContext(
+        state.groupContext,
+        'mls_public_message',
+        framedContent,
+        signature,
+        await treeHashRoot(tree, impl.hash),
+        state.confirmationTag,
+        impl.hash,
+    )
+    // no path and no PSKs: both secrets are all-zero
+    const epoch = await initializeEpoch(
+        state.keySchedule.initSecret,
+        new Uint8Array(impl.kdf.size),
+        groupContext,
+        new Uint8Array(impl.kdf.size),
+        impl.kdf,
+    )
+    const confirmationTag = await createConfirmationTag(
+        epoch.keySchedule.confirmationKey,
+        groupContext.confirmedTranscriptHash,
+        impl.hash,
+    )
+    const publicMessage = await protectPublicMessage(
+        state.keySchedule.membershipKey,
+        state.groupContext,
+        {
+            wireformat: 'mls_public_message',
+            content: framedContent,
+            auth: { contentType: 'commit', signature, confirmationTag },
+        },
+        impl,
+    )
+
+    return { wireformat: 'mls_public_message', version: 'mls10', publicMessage }
 }

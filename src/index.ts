@@ -100,6 +100,7 @@ export {
     createGroupInfoWithExternalPubAndRatchetTree,
     type CreateCommitResult,
     type CreateCommitOptions,
+    type ExternalJoinPsks,
 } from './create-commit.js'
 
 export {
@@ -126,6 +127,7 @@ export {
     joinGroupFromBranch,
     branchGroup,
     type ResumptionOptions,
+    type BranchOptions,
 } from './resumption.js'
 
 export { type Credential } from './credential.js'

@@ -22,12 +22,29 @@ import type { Welcome } from './welcome.js'
 /**
  * The `createCommit` options a resumption commit passes through, with
  * the same defaults: no ratchet tree in the Welcome, so the joiner
- * needs the tree out of band, and a commit framed as a private message.
+ * needs the tree out of band, a commit framed as a private message, and
+ * no change to the committer's leaf.
+ *
+ * `leafNodePatch` changes the committer's leaf in the new group, as in
+ * `CreateCommitOptions`. A patch that rotates the signature key fails
+ * the branch continuity check at every joiner of a `branchGroup`
+ * commit, which matches old and new leaves by signature key, unless
+ * the joiners' `ClientConfig.keyPackageEqualityConfig` supplies a
+ * `compareLeafNodes` that accepts the rotation.
  */
 export type ResumptionOptions = Pick<
     CreateCommitOptions,
-    'ratchetTreeExtension' | 'wireAsPublicMessage'
+    'ratchetTreeExtension' | 'wireAsPublicMessage' | 'leafNodePatch'
 >
+
+/** The options `branchGroup` takes. */
+export type BranchOptions = ResumptionOptions & {
+    /**
+     * The new group's GroupContext extensions. Omitted, the new group
+     * starts with the current group's.
+     */
+    extensions?:Extension[]
+}
 
 export async function reinitGroup (
     state:ClientState,
@@ -111,6 +128,7 @@ export async function reinitCreateNewGroup (
         {
             ratchetTreeExtension: options.ratchetTreeExtension,
             wireAsPublicMessage: options.wireAsPublicMessage,
+            leafNodePatch: options.leafNodePatch,
             extraProposals: [...addProposals, resumptionPsk],
         },
     )
@@ -150,7 +168,7 @@ export async function branchGroup (
     memberKeyPackages:KeyPackage[],
     newGroupId:Uint8Array,
     cs:CiphersuiteImpl,
-    options:ResumptionOptions = {},
+    options:BranchOptions = {},
 ):Promise<CreateCommitResult> {
     const resumptionPsk = makeResumptionPsk(state, 'branch', cs)
 
@@ -160,7 +178,7 @@ export async function branchGroup (
         newGroupId,
         keyPackage,
         privateKeyPackage,
-        state.groupContext.extensions,
+        options.extensions ?? state.groupContext.extensions,
         cs,
         state.clientConfig,
     )
@@ -188,6 +206,7 @@ export async function branchGroup (
         {
             ratchetTreeExtension: options.ratchetTreeExtension,
             wireAsPublicMessage: options.wireAsPublicMessage,
+            leafNodePatch: options.leafNodePatch,
             extraProposals: [...addMemberProposals, branchPskProposal],
         },
     )

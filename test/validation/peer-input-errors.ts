@@ -291,31 +291,47 @@ test('a PublicMessage carrying application content is a ValidationError',
         ), ValidationError, 'an application PublicMessage')
     })
 
-test('a 31-byte Ed25519 signature key is a ValidationError', async (t) => {
-    const impl = await getCipherSuite(getCiphersuiteFromName(SUITE))
-    const alice = await member('alice', impl)
-    const bob = await member('bob', impl)
-    const aliceGroup = await createGroup(
-        new TextEncoder().encode('group1'),
-        alice.publicPackage,
-        alice.privatePackage,
-        [],
-        impl,
-        testClientConfig,
-    )
-    const short = bob.publicPackage.leafNode.signaturePublicKey.slice(0, 31)
-    const keyPackage = {
-        ...bob.publicPackage,
-        leafNode: {
-            ...bob.publicPackage.leafNode,
-            signaturePublicKey: short,
-        },
-    }
-    await rejectsWith(t, createCommit(
-        { state: aliceGroup, cipherSuite: impl },
-        { extraProposals: [{ proposalType: 'add', add: { keyPackage } }] },
-    ), ValidationError, 'a 31-byte key')
-})
+// One suite per signature algorithm whose dependency throws for a
+// wrong-length key, rather than returning false.
+const TRUNCATED_KEY_SUITES:CiphersuiteName[] = [
+    'MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519',
+    'MLS_256_DHKEMX448_AES256GCM_SHA512_Ed448',
+    'MLS_256_MLKEM1024_AES256GCM_SHA512_MLDSA87',
+]
+
+for (const suite of TRUNCATED_KEY_SUITES) {
+    test(`a truncated signature key is a ValidationError (${suite})`,
+        async (t) => {
+            const impl = await getCipherSuite(getCiphersuiteFromName(suite))
+            const alice = await member('alice', impl)
+            const bob = await member('bob', impl)
+            const aliceGroup = await createGroup(
+                new TextEncoder().encode('group1'),
+                alice.publicPackage,
+                alice.privatePackage,
+                [],
+                impl,
+                testClientConfig,
+            )
+            const key = bob.publicPackage.leafNode.signaturePublicKey
+            const keyPackage = {
+                ...bob.publicPackage,
+                leafNode: {
+                    ...bob.publicPackage.leafNode,
+                    signaturePublicKey: key.slice(0, -1),
+                },
+            }
+            await rejectsWith(t, createCommit(
+                { state: aliceGroup, cipherSuite: impl },
+                {
+                    extraProposals: [{
+                        proposalType: 'add',
+                        add: { keyPackage },
+                    }],
+                },
+            ), ValidationError, 'a key one byte short')
+        })
+}
 
 test('a Welcome with a tampered HPKE tag is a CryptoVerificationError',
     async (t) => {

@@ -9,6 +9,16 @@ export const greaseValues = [
     0xeaea,
 ]
 
+/**
+ * Whether `value` is one of the RFC 9420 SS13.5 GREASE code points. A
+ * GREASE value in a list of capabilities advertises nothing: it is there
+ * to keep peers tolerant of unknown values, so no real proposal,
+ * extension or credential may use it.
+ */
+export function isGreaseValue (value:number):boolean {
+    return greaseValues.includes(value)
+}
+
 export interface GreaseConfig {
     probabilityPerGreaseValue:number
 }

@@ -1,6 +1,8 @@
 import { test } from '@substrate-system/tapzero'
 import { skipReason } from '../helpers/skip.js'
 import { createGroup, joinGroup, makePskIndex } from '../../src/client-state.js'
+import type { ClientState } from '../../src/client-state.js'
+import type { LeafNode } from '../../src/leaf-node.js'
 import { createCommit } from '../../src/create-commit.js'
 import { processPrivateMessage } from '../../src/process-messages.js'
 import { emptyPskIndex } from '../../src/psk-index.js'
@@ -170,4 +172,88 @@ async function reinit (t:any, cipherSuite:CiphersuiteName) {
     await testEveryoneCanMessageEveryone([aliceGroup, bobGroup], newImpl, t)
     await checkHpkeKeysMatch(aliceGroup, newImpl, t)
     await checkHpkeKeysMatch(bobGroup, newImpl, t)
+}
+
+const EXTENSION_X = 0xf0a1
+
+for (const cs of testCiphersuites()) {
+    test('Reinit commit carries the leaf node patch ' + cs, async (t) => {
+        try {
+            await reinitWithPatch(t, cs as CiphersuiteName)
+        } catch (error:any) {
+            if (error?.name === 'NotSupportedError' ||
+                error?.name === 'DependencyError') {
+                t.comment(`Skipping ${cs}: ${skipReason(error)}`)
+                return
+            }
+            throw error
+        }
+    })
+}
+
+function leafAt (state:ClientState, leafIndex:number):LeafNode {
+    const node = state.ratchetTree[leafIndex * 2]
+    if (node?.nodeType !== 'leaf') throw new Error('expected a leaf')
+    return node.leaf
+}
+
+async function reinitWithPatch (t:any, cipherSuite:CiphersuiteName) {
+    const impl = await getCipherSuite(getCiphersuiteFromName(cipherSuite))
+    const basic = (name:string):Credential => ({
+        credentialType: 'basic',
+        identity: new TextEncoder().encode(name),
+    })
+    const keyPackage = (name:string) => generateKeyPackage(basic(name),
+        defaultCapabilities(), defaultLifetime(), [], impl)
+    const alice = await keyPackage('alice')
+    const bob = await keyPackage('bob')
+
+    const created = await createGroup(new TextEncoder().encode('group1'),
+        alice.publicPackage, alice.privatePackage, [], impl,
+        testClientConfig)
+    const add = await createCommit({ state: created, cipherSuite: impl }, {
+        extraProposals: [{
+            proposalType: 'add',
+            add: { keyPackage: bob.publicPackage },
+        }],
+    })
+    let bobGroup = await joinGroup(add.welcome!, bob.publicPackage,
+        bob.privatePackage, emptyPskIndex, impl, add.newState.ratchetTree,
+        undefined, testClientConfig)
+
+    const newGroupId = new TextEncoder().encode('new-group1')
+    const suspend = await reinitGroup(add.newState, newGroupId, 'mls10',
+        cipherSuite, [], impl)
+    if (suspend.commit.wireformat !== 'mls_private_message') {
+        throw new Error('Expected private message')
+    }
+    bobGroup = (await processPrivateMessage(bobGroup,
+        suspend.commit.privateMessage, makePskIndex(bobGroup, {}),
+        impl)).newState
+
+    const aliceNew = await keyPackage('alice')
+    const bobNew = await keyPackage('bob')
+    const capabilities = defaultCapabilities()
+    const patched = {
+        ...capabilities,
+        extensions: [...capabilities.extensions, EXTENSION_X],
+    }
+
+    const resumed = await reinitCreateNewGroup(suspend.newState,
+        aliceNew.publicPackage, aliceNew.privatePackage,
+        [bobNew.publicPackage], newGroupId, cipherSuite, [], undefined,
+        { leafNodePatch: { capabilities: patched } })
+
+    const bobResumed = await joinGroupFromReinit(bobGroup, resumed.welcome!,
+        bobNew.publicPackage, bobNew.privatePackage,
+        resumed.newState.ratchetTree)
+
+    t.ok(leafAt(bobResumed, 0).capabilities.extensions
+        .includes(EXTENSION_X),
+    'bob\'s resumed tree holds alice\'s patched capabilities')
+    t.ok(leafAt(resumed.newState, 0).capabilities.extensions
+        .includes(EXTENSION_X),
+    'alice\'s resumed tree holds her patched capabilities')
+    await testEveryoneCanMessageEveryone([resumed.newState, bobResumed],
+        impl, t)
 }

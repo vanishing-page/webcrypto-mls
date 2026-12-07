@@ -15,7 +15,58 @@ export interface Signature {
     importSignatureKey(seed:Uint8Array):Promise<SignatureSecretKey>
 }
 
-export type SignatureAlgorithm = 'Ed25519' | 'Ed448' | 'P256' | 'P384' | 'P521' | 'ML-DSA-87'
+export type SignatureAlgorithm =
+    | 'Ed25519'
+    | 'Ed448'
+    | 'P256'
+    | 'P384'
+    | 'P521'
+    | 'ML-DSA-44'
+    | 'ML-DSA-65'
+    | 'ML-DSA-87'
+
+/**
+ * The byte lengths a public key and a signature may have under each
+ * algorithm. A P-curve key is SEC1, compressed or uncompressed. A
+ * P-curve signature is DER, which has no fixed length: `null` leaves the
+ * decision to the dependency, which returns false for a bad encoding.
+ */
+const SIGNATURE_LENGTHS:Record<SignatureAlgorithm, {
+    publicKey:readonly number[]
+    signature:number|null
+}> = {
+    Ed25519: { publicKey: [32], signature: 64 },
+    Ed448: { publicKey: [57], signature: 114 },
+    P256: { publicKey: [33, 65], signature: null },
+    P384: { publicKey: [49, 97], signature: null },
+    P521: { publicKey: [67, 133], signature: null },
+    'ML-DSA-44': { publicKey: [1312], signature: 2420 },
+    'ML-DSA-65': { publicKey: [1952], signature: 3309 },
+    'ML-DSA-87': { publicKey: [2592], signature: 4627 },
+}
+
+/** Whether `publicKey` has a length `alg` allows. */
+export function isSignatureKeyLength (
+    alg:SignatureAlgorithm,
+    publicKey:Uint8Array,
+):boolean {
+    return SIGNATURE_LENGTHS[alg].publicKey.includes(publicKey.length)
+}
+
+/**
+ * Whether a peer's public key and signature have lengths `alg` allows.
+ * A provider's `verify` checks this before calling its dependency, which
+ * throws for a wrong length; a peer's bytes must answer `false` instead.
+ */
+export function hasSignatureLengths (
+    alg:SignatureAlgorithm,
+    publicKey:Uint8Array,
+    signature:Uint8Array,
+):boolean {
+    const expected = SIGNATURE_LENGTHS[alg].signature
+    return isSignatureKeyLength(alg, publicKey) &&
+        (expected === null || signature.length === expected)
+}
 
 export async function signWithLabel (
     signKey:SignatureSecretKey,

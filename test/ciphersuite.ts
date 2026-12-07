@@ -31,7 +31,7 @@ test('PQ ciphersuite code points follow ts-mls 2.x', (t) => {
     const standardNames = new Set(Object.keys(STANDARD_IDS))
     const pq = Object.entries(CODE_POINTS)
         .filter(([name]) => !standardNames.has(name))
-    t.equal(pq.length, 12, 'the contract names twelve PQ suites')
+    t.equal(pq.length, 18, 'the contract names eighteen PQ suites')
     for (const [name, id] of pq) {
         t.equal(
             ciphersuites[name as keyof typeof ciphersuites],

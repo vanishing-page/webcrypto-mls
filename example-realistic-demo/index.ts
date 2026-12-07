@@ -1327,7 +1327,7 @@ function registry (env:Env):DurableObjectStub<RoomRegistry> {
  * answer an unknown id without naming a room object. A single Durable
  * Object rather than KV, because KV may serve a cached miss for up to a
  * minute and an invitee opening a fresh link would be told the room is
- * gone. See "The room registry" in AGENTS.md.
+ * gone. See "The room registry" in docs/agents/realistic-demo/room.md.
  *
  * The registry is not the authority on whether an id may be created --
  * the room's own tombstone is. It only lets the Worker avoid

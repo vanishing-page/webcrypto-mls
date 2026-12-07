@@ -98,7 +98,7 @@ export const decodeTreeHashInput:Decoder<TreeHashInput> = flatMapDecoder(
  * Valid only because no node of a tree array is written after a cached
  * hash covers it (the node's own hash or any ancestor's). A breach does
  * not throw: it produces or accepts a wrong tree hash, and the group
- * forks. AGENTS.md names the write sites.
+ * forks. docs/agents/tree-and-secrets.md names the write sites.
  */
 const treeHashes = new WeakMap<
     RatchetTree,

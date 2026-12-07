@@ -601,7 +601,13 @@ async function applyTreeUpdate (
         ] as const
     }
     if (sender.senderType === 'member') {
-        const updatedTree = await applyUpdatePath(tree, toLeafIndex(sender.leafIndex), path, cs.hash)
+        const updatedTree = await applyUpdatePath(
+            tree,
+            toLeafIndex(sender.leafIndex),
+            path,
+            cs.hash,
+            excludeNodes,
+        )
         const treeHash = await treeHashRoot(updatedTree, cs.hash)
 
         const [pathKeys, commitSecret] = await updatePrivateKeyPath(
@@ -618,7 +624,14 @@ async function applyTreeUpdate (
         const [treeWithLeafNode, leafNodeIndex] = addLeafNode(tree, path.leafNode)
 
         const senderLeafIndex = nodeToLeafIndex(leafNodeIndex)
-        const updatedTree = await applyUpdatePath(treeWithLeafNode, senderLeafIndex, path, cs.hash, true)
+        const updatedTree = await applyUpdatePath(
+            treeWithLeafNode,
+            senderLeafIndex,
+            path,
+            cs.hash,
+            excludeNodes,
+            true,
+        )
         const treeHash = await treeHashRoot(updatedTree, cs.hash)
 
         const [pathKeys, commitSecret] = await updatePrivateKeyPath(

@@ -41,3 +41,7 @@ specs
 
 # scratch consumer of scripts/check-package-consumer.mjs
 .package-consumer-*
+
+# interop/mls-client run results. Its cloned reference sources and
+# binaries live under node_modules/.cache/, which eslint skips.
+interop/mls-client/results/

@@ -9,7 +9,9 @@ import {
 import type { Hash } from './crypto/hash.js'
 import type { Hpke } from './crypto/hpke.js'
 import type { SignatureSecretKey } from './crypto/signature.js'
+import { isSignatureKeyLength } from './crypto/signature.js'
 import type { Extension } from './extension.js'
+import type { Decoder } from './codec/tls-decoder.js'
 import { extensionsEqual, extensionsSupportedByCapabilities } from './extension.js'
 import type { FramedContentCommit } from './framed-content.js'
 import { createConfirmationTag } from './framed-content.js'
@@ -30,6 +32,7 @@ import {
     findLeafIndex,
     getHpkePublicKey,
     removeLeafNode,
+    unmergedLeavesInRange,
     updateLeafNode
 } from './ratchet-tree.js'
 import type { SecretTree } from './secret-tree.js'
@@ -47,6 +50,7 @@ import {
     toNodeIndex,
 } from './treemath.js'
 import { firstCommonAncestor } from './update-path.js'
+import { isGreaseValue } from './grease.js'
 import { bytesToBase64 } from './util/byte-array.js'
 import { constantTimeEqual } from './util/constant-time-compare.js'
 import type { Welcome } from './welcome.js'
@@ -107,6 +111,7 @@ import { verifyParentHashes } from './parent-hash.js'
 import type { AuthenticationService } from './authentication-service.js'
 import type { Credential } from './credential.js'
 import type { LifetimeConfig } from './lifetime-config.js'
+import type { Lifetime } from './lifetime.js'
 import type { KeyPackageEqualityConfig } from './key-package-equality-config.js'
 import { sameMemberLeafNodes } from './key-package-equality-config.js'
 import type { ClientConfig } from './client-config.js'
@@ -203,7 +208,9 @@ function groupContextAfterExtensions (
     }
 }
 
-function validateNoDuplicatePskIds (psk:{ proposal:ProposalPSK }[]):ValidationError | undefined {
+export function validateNoDuplicatePskIds (
+    psk:{ proposal:ProposalPSK }[],
+):ValidationError | undefined {
     const multiplePskWithSamePskId = psk.some((a, indexA) =>
         psk.some(
             (b, indexB) =>
@@ -223,6 +230,8 @@ async function validateProposals (
     config:KeyPackageEqualityConfig,
     authService:AuthenticationService,
     tree:RatchetTree,
+    // the proposal types of the commit's custom proposals
+    customTypes:readonly number[] = [],
 ):Promise<MlsError | undefined> {
     const containsUpdateByCommitter = p.update.some(
         (o) => o.senderLeafIndex !== undefined && o.senderLeafIndex === committerLeafIndex,
@@ -295,6 +304,18 @@ async function validateProposals (
     const duplicatePskError = validateNoDuplicatePskIds(p.psk)
     if (duplicatePskError !== undefined) return duplicatePskError
 
+    if (customTypes.length > 0) {
+        const removed = p.remove.map((r) => r.proposal.remove.removed)
+        const leaves = summarizeLeaves(tree)
+        const unlisted = customTypes.find((type) =>
+            !customProposalTypeListedByAll(type, tree, removed, leaves))
+        if (unlisted !== undefined) {
+            return new ValidationError(
+                `Custom proposal type ${unlisted} is not supported by ` +
+                'every remaining member')
+        }
+    }
+
     const pskProposalError = validatePskProposals(p.psk.map((o) => o.proposal.psk.preSharedKeyId), groupContext)
 
     if (pskProposalError !== undefined) return pskProposalError
@@ -304,14 +325,19 @@ async function validateProposals (
     if (multipleGroupContextExtensions) { return new ValidationError('Commit cannot contain multiple GroupContextExtensions proposals') }
 
     const allExtensions = flattenExtensions(p.group_context_extensions)
-    const remainingCapabilities = postMutationLeafCapabilities(tree, p)
+    const remainingCapabilities = postMutationLeafCapabilities(
+        tree,
+        p.remove.map((r) => r.proposal.remove.removed),
+        p.update.map((u) => ({
+            senderLeafIndex: u.senderLeafIndex,
+            leafNode: u.proposal.update.leafNode,
+        })),
+    )
 
-    if (allExtensions.length > 0) {
-        const everyRemainingLeafSupportsNewExtensions = remainingCapabilities.every(
-            (caps) => extensionsSupportedByCapabilities(allExtensions, caps),
-        )
-
-        if (!everyRemainingLeafSupportsNewExtensions) { return new ValidationError("Existing member doesn't support extension in proposed GroupContextExtensions") }
+    if (p.group_context_extensions.length > 0) {
+        const gceError = groupContextExtensionsError(
+            allExtensions, remainingCapabilities)
+        if (gceError !== undefined) return gceError
     }
 
     const requiredCapabilities = allExtensions.find((e) => e.extensionType === 'required_capabilities')
@@ -319,11 +345,6 @@ async function validateProposals (
     if (requiredCapabilities !== undefined) {
         const caps = decodeRequiredCapabilities(requiredCapabilities.extensionData, 0)
         if (caps === undefined) return new CodecError('Could not decode required_capabilities')
-
-        const everyLeafSupportsCapabilities = remainingCapabilities
-            .every((leafCaps) => capabiltiesAreSupported(caps[0], leafCaps))
-
-        if (!everyLeafSupportsCapabilities) return new ValidationError('Not all members support required capabilities')
 
         const allAdditionsSupportCapabilities = p.add.every((a) =>
             capabiltiesAreSupported(caps[0], a.proposal.add.keyPackage.leafNode.capabilities),
@@ -367,17 +388,61 @@ export async function validateExternalSenders (
  * this list run against the post-mutation membership instead of the stale
  * pre-commit tree.
  */
-function postMutationLeafCapabilities (tree:RatchetTree, p:Proposals):Capabilities[] {
+/**
+ * The capabilities of every member a commit leaves in `tree`: leaves in
+ * `removed` drop out, and a leaf with an Update in `updates` counts with
+ * the Update's capabilities.
+ */
+export function postMutationLeafCapabilities (
+    tree:RatchetTree,
+    removed:readonly number[],
+    updates:readonly { senderLeafIndex?:number, leafNode:LeafNode }[],
+):Capabilities[] {
     return tree.reduce((acc, n, nodeIndex) => {
         if (n === undefined || n.nodeType !== 'leaf') return acc
 
         const leafIndex = nodeToLeafIndex(toNodeIndex(nodeIndex))
-        if (p.remove.some((r) => r.proposal.remove.removed === leafIndex)) return acc
+        if (removed.includes(leafIndex)) return acc
 
-        const update = p.update.find((u) => u.senderLeafIndex === leafIndex)
-        acc.push(update !== undefined ? update.proposal.update.leafNode.capabilities : n.leaf.capabilities)
+        const update = updates.find((u) => u.senderLeafIndex === leafIndex)
+        acc.push(update !== undefined ?
+            update.leafNode.capabilities :
+            n.leaf.capabilities)
         return acc
     }, [] as Capabilities[])
+}
+
+/**
+ * The commit-time rule for a GroupContextExtensions proposal installing
+ * `extensions`: every remaining member (`remaining`, from
+ * `postMutationLeafCapabilities`) lists every non-default extension, and
+ * meets the `required_capabilities` among them, if any. Receivers apply
+ * it in `validateProposals`; `filterPendingProposals` drops a pending
+ * proposal that fails it.
+ */
+export function groupContextExtensionsError (
+    extensions:Extension[],
+    remaining:Capabilities[],
+):MlsError | undefined {
+    const everyRemainingLeafSupportsNewExtensions = remaining.every(
+        (caps) => extensionsSupportedByCapabilities(extensions, caps))
+    if (!everyRemainingLeafSupportsNewExtensions) {
+        return new ValidationError("Existing member doesn't support " +
+            'extension in proposed GroupContextExtensions')
+    }
+
+    const required = extensions.find(
+        (e) => e.extensionType === 'required_capabilities')
+    if (required === undefined) return undefined
+
+    const caps = decodeRequiredCapabilities(required.extensionData, 0)
+    if (caps === undefined) {
+        return new CodecError('Could not decode required_capabilities')
+    }
+    if (!remaining.every((c) => capabiltiesAreSupported(caps[0], c))) {
+        return new ValidationError(
+            'Not all members support required capabilities')
+    }
 }
 
 /**
@@ -478,6 +543,12 @@ export async function validateRatchetTree (
 
     if (!treeIsStructurallySound) return new ValidationError('Received Ratchet Tree is not structurally sound')
 
+    // a tree handed over as an object never went through the decoder's
+    // range check, and everything below does index arithmetic on these
+    if (!unmergedLeavesInRange(tree)) {
+        return new ValidationError('Unmerged leaf index is out of range')
+    }
+
     // the subtree hashes parent-hash verification computes stay cached
     // against `tree`, so the tree hash below reuses them, and so does the
     // state that goes on to hold this same array
@@ -561,7 +632,7 @@ function hasDuplicateUint8Arrays (byteArrays:(Uint8Array | undefined)[]):boolean
  * costs a lookup per leaf instead of a scan per leaf. Built from one tree
  * and valid only for it.
  */
-interface LeafSummary {
+export interface LeafSummary {
     // the credential types every leaf lists; undefined when no leaf does
     // anything to narrow it, that is, when the tree has no leaves
     supportedByAll:Set<string> | undefined
@@ -571,15 +642,21 @@ interface LeafSummary {
     leafHpkeKeys:Map<string, number>
     leafSignatureKeys:Map<string, number>
     parentHpkeKeys:Set<string>
+    // number of non-blank leaves
+    leafCount:number
+    // proposal type -> number of leaves listing it in their capabilities
+    proposalTypes:Map<number, number>
 }
 
-function summarizeLeaves (tree:RatchetTree):LeafSummary {
+export function summarizeLeaves (tree:RatchetTree):LeafSummary {
     const summary:LeafSummary = {
         supportedByAll: undefined,
         credentialTypes: new Map(),
         leafHpkeKeys: new Map(),
         leafSignatureKeys: new Map(),
         parentHpkeKeys: new Set(),
+        leafCount: 0,
+        proposalTypes: new Map(),
     }
 
     for (const node of tree) {
@@ -600,9 +677,44 @@ function summarizeLeaves (tree:RatchetTree):LeafSummary {
         increment(summary.leafHpkeKeys, bytesToBase64(leaf.hpkePublicKey))
         increment(summary.leafSignatureKeys,
             bytesToBase64(leaf.signaturePublicKey))
+        summary.leafCount++
+        for (const type of new Set(leaf.capabilities.proposals)) {
+            summary.proposalTypes.set(type,
+                (summary.proposalTypes.get(type) ?? 0) + 1)
+        }
     }
 
     return summary
+}
+
+/**
+ * Whether a commit to `tree` may carry a custom proposal of `type`: the
+ * type is not a GREASE value, and every non-blank leaf of `tree` other
+ * than those in `removed` lists it in its proposal capabilities. Read
+ * against the leaves as they are before the commit, so an Update in the
+ * same commit does not count. `leaves` is the summary of `tree`.
+ */
+export function customProposalTypeListedByAll (
+    type:number,
+    tree:RatchetTree,
+    removed:readonly number[],
+    leaves:LeafSummary,
+):boolean {
+    if (isGreaseValue(type)) return false
+
+    let leaving = 0
+    let leavingListers = 0
+    for (const leafIndex of new Set(removed)) {
+        const node = tree[leafToNodeIndex(toLeafIndex(leafIndex))]
+        if (node?.nodeType !== 'leaf') continue
+        leaving++
+        if (node.leaf.capabilities.proposals.includes(type)) {
+            leavingListers++
+        }
+    }
+
+    const listers = (leaves.proposalTypes.get(type) ?? 0) - leavingListers
+    return listers === leaves.leafCount - leaving
 }
 
 function increment (counts:Map<string, number>, key:string):void {
@@ -636,11 +748,11 @@ export async function validateLeafNodeUpdateOrCommit (
     priorCredential:Credential | undefined = credentialAtLeaf(tree, leafIndex),
     leaves:LeafSummary = summarizeLeaves(tree),
 ):Promise<MlsError | undefined> {
-    // Checked before the signature: a small-order key makes a forged
-    // signature verify, so it has to fail as a key (audit M4).
-    if (hasSmallOrderSignatureKey(leafNode, groupContext)) {
-        return new ValidationError('Signature key is of small order')
-    }
+    // Checked before the signature, so a bad key fails as a key: a
+    // small-order one makes a forged signature verify (audit M4), and
+    // a wrong-length one would fail only as a signature.
+    const keyError = signatureKeyError(leafNode, groupContext)
+    if (keyError !== undefined) return keyError
 
     const signatureValid = await verifyLeafNodeSignature(leafNode, groupContext.groupId, leafIndex, s)
 
@@ -706,12 +818,20 @@ export function throwIfDefined (err:MlsError | undefined):void {
     if (err !== undefined) throw err
 }
 
-function hasSmallOrderSignatureKey (
+function signatureKeyError (
     leafNode:LeafNode,
     groupContext:GroupContext,
-):boolean {
+):ValidationError | undefined {
     const alg = getCiphersuiteFromName(groupContext.cipherSuite).signature
-    return isSmallOrderSignatureKey(alg, leafNode.signaturePublicKey)
+    const key = leafNode.signaturePublicKey
+    if (!isSignatureKeyLength(alg, key)) {
+        return new ValidationError(
+            `Signature key length ${key.length} is wrong for ${alg}`
+        )
+    }
+    if (isSmallOrderSignatureKey(alg, key)) {
+        return new ValidationError('Signature key is of small order')
+    }
 }
 
 async function validateLeafNodeCommon (
@@ -803,6 +923,31 @@ async function validateLeafNodeCommon (
     if (collidesWithParentKey) return new ValidationError('hpke key matches an existing parent node key')
 }
 
+/**
+ * A KeyPackage leaf's lifetime. The window's shape and length are
+ * checked always; only the current-time check, the one that reads the
+ * clock, is behind `checkClock`.
+ */
+function validateLifetime (
+    lifetime:Lifetime,
+    checkClock:boolean,
+    config:LifetimeConfig,
+):ValidationError | undefined {
+    const { notBefore, notAfter } = lifetime
+    if (notAfter < notBefore) {
+        return new ValidationError('LeafNode lifetime ends before it begins')
+    }
+    if (notAfter - notBefore > config.maximumTotalLifetime) {
+        return new ValidationError(
+            'LeafNode lifetime exceeds maximumTotalLifetime')
+    }
+    if (!checkClock) return undefined
+    const currentTime = BigInt(Math.floor(Date.now() / 1000))
+    if (notBefore > currentTime || notAfter < currentTime) {
+        return new ValidationError('Current time not within Lifetime')
+    }
+}
+
 async function validateLeafNodeKeyPackage (
     leafNode:LeafNodeKeyPackage,
     groupContext:GroupContext,
@@ -815,25 +960,19 @@ async function validateLeafNodeKeyPackage (
     hpke:Hpke,
     leaves:LeafSummary = summarizeLeaves(tree),
 ):Promise<MlsError | undefined> {
-    // Checked before the signature: a small-order key makes a forged
-    // signature verify, so it has to fail as a key (audit M4).
-    if (hasSmallOrderSignatureKey(leafNode, groupContext)) {
-        return new ValidationError('Signature key is of small order')
-    }
+    // Checked before the signature, so a bad key fails as a key: a
+    // small-order one makes a forged signature verify (audit M4), and
+    // a wrong-length one would fail only as a signature.
+    const keyError = signatureKeyError(leafNode, groupContext)
+    if (keyError !== undefined) return keyError
 
     const signatureValid = await verifyLeafNodeSignatureKeyPackage(leafNode, s)
     if (!signatureValid) return new CryptoVerificationError('Could not verify leaf node signature')
 
-    // verify lifetime
-    if (sentByClient || config.validateLifetimeOnReceive) {
-        if (leafNode.leafNodeSource === 'key_package') {
-            const currentTime = BigInt(Math.floor(Date.now() / 1000))
-            if (leafNode.lifetime.notBefore > currentTime || leafNode.lifetime.notAfter < currentTime) { return new ValidationError('Current time not within Lifetime') }
-
-            if (leafNode.lifetime.notAfter - leafNode.lifetime.notBefore > config.maximumTotalLifetime) {
-                return new ValidationError('LeafNode lifetime exceeds maximumTotalLifetime')
-            }
-        }
+    if (leafNode.leafNodeSource === 'key_package') {
+        const lifetimeError = validateLifetime(leafNode.lifetime,
+            sentByClient || config.validateLifetimeOnReceive, config)
+        if (lifetimeError !== undefined) return lifetimeError
     }
 
     const commonError = await validateLeafNodeCommon(
@@ -985,7 +1124,7 @@ function validatePskProposals (pskIds:PreSharedKeyID[], groupContext:GroupContex
  * secret refuses any other length, so a proposal carrying one can never
  * be committed.
  */
-function validatePskNonce (
+export function validatePskNonce (
     pskId:PreSharedKeyID,
     cs:CiphersuiteImpl,
 ):MlsError | undefined {
@@ -1022,6 +1161,13 @@ export interface ApplyProposalsResult {
     additionalResult:ApplyProposalsData
     selfRemoved:boolean
     allProposals:ProposalWithSender[]
+}
+
+function customProposalTypes (proposals:ProposalWithSender[]):number[] {
+    return proposals.flatMap(({ proposal }) =>
+        typeof proposal.proposalType === 'number' ?
+            [proposal.proposalType] :
+            [])
 }
 
 export async function applyProposals (
@@ -1109,6 +1255,7 @@ export async function applyProposals (
                 state.clientConfig.keyPackageEqualityConfig,
                 state.clientConfig.authService,
                 state.ratchetTree,
+                customProposalTypes(allProposals),
             ),
         )
 
@@ -1129,7 +1276,12 @@ export async function applyProposals (
             zeroes,
         )
 
-        const selfRemoved = mutatedTree[leafToNodeIndex(toLeafIndex(state.privatePath.leafIndex))] === undefined
+        // Removed exactly when a Remove names this leaf. The mutated tree
+        // cannot say: an Add in the same commit refills the leftmost blank
+        // leaf, which may be the one just vacated.
+        const selfRemoved = grouped.remove.some(
+            (p) => p.proposal.remove.removed === state.privatePath.leafIndex,
+        )
 
         // RFC 9420 SS12.4: a commit needs an UpdatePath unless every proposal
         // it covers is an add, a psk or a reinit. Custom (numeric) proposal
@@ -1165,6 +1317,13 @@ export async function applyProposals (
         // whatever another member's cached unappliedProposals happens to hold.
         if (proposals.some((p) => p.proposalOrRefType === 'reference')) {
             throw new ValidationError('External commit cannot contain proposals by reference')
+        }
+
+        // RFC 9420 SS12.4.3.2 lists the proposal types an external
+        // commit may carry, and no custom type is among them
+        if (customProposalTypes(allProposals).length > 0) {
+            throw new ValidationError(
+                'External commit cannot contain custom proposals')
         }
 
         throwIfDefined(validateExternalInit(grouped))
@@ -1261,9 +1420,10 @@ export async function nextEpochContext (
     confirmationTag:Uint8Array,
     h:Hash,
 ):Promise<GroupContext> {
-    const interimTranscriptHash = groupContext.epoch === 0n ?
-        new Uint8Array() :
-        await createInterimHash(groupContext.confirmedTranscriptHash, confirmationTag, h)
+    // Epoch 0 is no exception (RFC 9420 11): the creator's confirmation
+    // tag over the empty confirmed hash feeds the interim hash too.
+    const interimTranscriptHash = await createInterimHash(
+        groupContext.confirmedTranscriptHash, confirmationTag, h)
     const newConfirmedHash = await createConfirmedHash(interimTranscriptHash, { wireformat, content, signature }, h)
 
     return {
@@ -1844,6 +2004,50 @@ export async function validateProposalOnReceipt (
             return new ValidationError(
                 'external_init is only valid by value in an external commit',
             )
+        case 'group_context_extensions':
+            return groupContextExtensionsReceiptError(
+                proposal.groupContextExtensions.extensions,
+                authService,
+            )
+    }
+}
+
+/**
+ * The part of a GroupContextExtensions proposal no commit can repair: a
+ * body that does not decode, or an external sender the receiver's
+ * `AuthenticationService` refuses. Whether the members support the
+ * extensions or the required capabilities is left to commit time, since
+ * a Remove in the same commit can change the answer.
+ */
+async function groupContextExtensionsReceiptError (
+    extensions:Extension[],
+    authService:AuthenticationService,
+):Promise<MlsError | undefined> {
+    const undecodable = extensions.find((e) =>
+        (e.extensionType === 'required_capabilities' &&
+            !decodes(decodeRequiredCapabilities, e.extensionData)) ||
+        (e.extensionType === 'external_senders' &&
+            !decodes(decodeExternalSenders, e.extensionData)))
+    if (undecodable !== undefined) {
+        return new ValidationError(
+            `Could not decode ${undecodable.extensionType}`)
+    }
+    return await validateExternalSenders(extensions, authService)
+}
+
+/**
+ * Whether `decoder` reads `bytes`. The codec signals a malformed length
+ * prefix by throwing a `CodecError` rather than returning `undefined`,
+ * so both mean "does not decode". Trailing bytes are not refused: the
+ * commit-time decode accepts them, so refusing them here would refuse a
+ * proposal a commit could carry.
+ */
+function decodes<T> (decoder:Decoder<T>, bytes:Uint8Array):boolean {
+    try {
+        return decoder(bytes, 0) !== undefined
+    } catch (error) {
+        if (error instanceof CodecError) return false
+        throw error
     }
 }
 

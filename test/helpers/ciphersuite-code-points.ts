@@ -4,9 +4,10 @@ import type { CiphersuiteName } from '../../src/crypto/ciphersuite.js'
  * The wire code point of every ciphersuite, written out by hand as the
  * interop contract rather than read from `src/`.
  *
- * The seven IANA suites are RFC 9420's. The twelve post-quantum suites
- * are private-use values that follow ts-mls 2.x (LukaJCB/ts-mls at
- * `b2e85a4`), so a KeyPackage, Welcome or GroupInfo names the same
+ * The seven IANA suites are RFC 9420's. The eighteen post-quantum
+ * suites are private-use values that follow ts-mls 2.x (0xf007-0xf012
+ * as of LukaJCB/ts-mls `b2e85a4`, 0xf013-0xf018 added in 2.0.0 by
+ * `b597ad7`), so a KeyPackage, Welcome or GroupInfo names the same
  * suite on both sides. A change here is a wire break with ts-mls.
  */
 export const CODE_POINTS:Record<CiphersuiteName, number> = {
@@ -29,4 +30,10 @@ export const CODE_POINTS:Record<CiphersuiteName, number> = {
     MLS_256_MLKEM1024_CHACHA20POLY1305_SHA512_MLDSA87: 0xf010,
     MLS_256_XWING_AES256GCM_SHA512_MLDSA87: 0xf011,
     MLS_256_XWING_CHACHA20POLY1305_SHA512_MLDSA87: 0xf012,
+    MLS_256_XWING_AES128GCM_SHA256_Ed25519: 0xf013,
+    MLS_256_XWING_CHACHA20POLY1305_SHA256_Ed25519: 0xf014,
+    MLS_256_XWING_AES128GCM_SHA256_MLDSA44: 0xf015,
+    MLS_256_XWING_CHACHA20POLY1305_SHA256_MLDSA44: 0xf016,
+    MLS_256_XWING_AES256GCM_SHA256_MLDSA65: 0xf017,
+    MLS_256_XWING_CHACHA20POLY1305_SHA256_MLDSA65: 0xf018,
 }

@@ -11,6 +11,7 @@ import {
     makeNobleSignatureImpl as makeNobleProviderSignatureImpl
 } from '../../src/crypto/implementation/noble/make-noble-signature-impl.js'
 import { UsageError, ValidationError } from '../../src/mls-error.js'
+import type { SignatureAlgorithm } from '../../src/crypto/signature.js'
 
 const p521Vector = vectors.find((vector) => vector.cipher_suite === 5)!
 
@@ -192,5 +193,94 @@ for (const { alg, fieldLength } of pCurves) {
                 t.ok(await s.verify(publicKey, message, signed),
                     'signature verifies')
             })
+    }
+}
+
+/**
+ * The honest encoding lengths per algorithm, from RFC 8032 (Ed25519,
+ * Ed448), SEC 1 (P-curve keys, compressed or uncompressed) and FIPS 204
+ * (ML-DSA). A P-curve signature is DER, so it has no fixed length.
+ * Keyed by the algorithm type: a new algorithm fails typecheck until it
+ * has a row here.
+ */
+const SIGNATURE_ENCODING:Record<SignatureAlgorithm, {
+    publicKey:readonly number[]
+    signature:number|'der'
+}> = {
+    Ed25519: { publicKey: [32], signature: 64 },
+    Ed448: { publicKey: [57], signature: 114 },
+    P256: { publicKey: [33, 65], signature: 'der' },
+    P384: { publicKey: [49, 97], signature: 'der' },
+    P521: { publicKey: [67, 133], signature: 'der' },
+    'ML-DSA-44': { publicKey: [1312], signature: 2420 },
+    'ML-DSA-65': { publicKey: [1952], signature: 3309 },
+    'ML-DSA-87': { publicKey: [2592], signature: 4627 },
+}
+
+function truncated (bytes:Uint8Array):Uint8Array {
+    return bytes.slice(0, -1)
+}
+
+function extended (bytes:Uint8Array):Uint8Array {
+    const out = new Uint8Array(bytes.length + 1)
+    out.set(bytes)
+    return out
+}
+
+for (const [alg, encoding] of Object.entries(SIGNATURE_ENCODING) as [
+    SignatureAlgorithm, typeof SIGNATURE_ENCODING[SignatureAlgorithm]
+][]) {
+    for (const provider of providers) {
+        test(`${alg} (${provider.name}) verify returns false for a ` +
+            'wrong-length key or signature', async (t) => {
+            const s = await provider.make(alg)
+            const { signKey, publicKey } = await s.keygen()
+            const message = new TextEncoder().encode('length check')
+            const signature = await s.sign(signKey, message)
+
+            t.ok(encoding.publicKey.includes(publicKey.length),
+                'the honest key has an expected length')
+            if (encoding.signature !== 'der') {
+                t.equal(signature.length, encoding.signature,
+                    'the honest signature has the expected length')
+            }
+            t.equal(await s.verify(publicKey, message, signature), true,
+                'control: the honest pair verifies')
+
+            const cases:[string, Uint8Array, Uint8Array][] = [
+                ['a truncated signature', publicKey, truncated(signature)],
+                ['an extended signature', publicKey, extended(signature)],
+                ['a truncated public key', truncated(publicKey), signature],
+                ['an extended public key', extended(publicKey), signature],
+            ]
+            for (const [label, key, sig] of cases) {
+                try {
+                    t.equal(await s.verify(key, message, sig), false,
+                        `${label} does not verify`)
+                } catch (err) {
+                    t.fail(`${label} threw ${
+                        (err as Error)?.constructor?.name
+                    }: ${(err as Error)?.message}`)
+                }
+            }
+        })
+    }
+}
+
+for (const alg of Object.keys(SIGNATURE_ENCODING) as SignatureAlgorithm[]) {
+    for (const provider of providers) {
+        test(`${alg} (${provider.name}) refuses a signature made under ` +
+            'another key', async (t) => {
+            const s = await provider.make(alg)
+            const signer = await s.keygen()
+            const other = await s.keygen()
+            const message = new TextEncoder().encode('which key')
+            const signature = await s.sign(signer.signKey, message)
+
+            t.equal(await s.verify(signer.publicKey, message, signature),
+                true, 'control: the signer\'s key verifies')
+            t.equal(await s.verify(other.publicKey, message, signature),
+                false, 'another key does not verify')
+        })
     }
 }

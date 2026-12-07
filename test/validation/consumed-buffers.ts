@@ -28,6 +28,7 @@ import {
 } from '../../src/client-state.js'
 import type { ClientConfig } from '../../src/client-config.js'
 import { createCommit } from '../../src/create-commit.js'
+import type { CreateCommitResult } from '../../src/create-commit.js'
 import {
     createApplicationMessage,
     createProposal,
@@ -122,6 +123,48 @@ function checkAndWipe (
         `${label}: every secret the new state dropped is consumed`)
 
     for (const buffer of consumed) buffer.fill(0)
+}
+
+/**
+ * The reject path of a commit: the application drops both the input
+ * state and the commit's new state, wipes `consumedOnReject`, and goes
+ * on with `newStateOnReject`. Checked by the same rule as `consumed`,
+ * with the two dropped states together as the input. `supplied` is a
+ * key the test handed in, which is never listed.
+ */
+function checkRejectAndWipe (
+    t:any,
+    label:string,
+    before:ClientState,
+    result:CreateCommitResult,
+    supplied:unknown[] = [],
+):ClientState {
+    const kept = result.newStateOnReject
+    const listed = new Set(result.consumedOnReject)
+    const reachableKept = collectBuffers(kept)
+    const reachableDropped = collectBuffers([before, result.newState])
+    const publicDropped = collectBuffers([
+        publicRecord(before),
+        publicRecord(result.newState),
+    ])
+
+    t.ok(result.consumedOnReject.every((b) => !reachableKept.has(b)),
+        `${label}: nothing listed on reject is reachable from the state ` +
+        'on reject')
+    t.ok(result.consumedOnReject.every((b) => reachableDropped.has(b)),
+        `${label}: everything listed on reject came from a dropped state`)
+
+    const missed = [...reachableDropped].filter((b) =>
+        b.length > 0 &&
+        !reachableKept.has(b) &&
+        !publicDropped.has(b) &&
+        !listed.has(b) &&
+        !supplied.includes(b))
+    t.equal(missed.length, 0,
+        `${label}: every secret the state on reject dropped is listed`)
+
+    for (const buffer of result.consumedOnReject) buffer.fill(0)
+    return kept
 }
 
 async function receive (
@@ -264,6 +307,13 @@ async function lifecycle (t:any, cipherSuite:CiphersuiteName) {
         t, 'alice receives the proposal', aliceGroup, proposed.message, cs))
         .newState
 
+    // a commit the delivery service rejects: alice goes on from the
+    // state on reject, which still holds bob's proposal
+    const dropped = await createCommit(
+        { state: aliceGroup, cipherSuite: cs })
+    aliceGroup = checkRejectAndWipe(t, 'alice commit rejected', aliceGroup,
+        dropped)
+
     // a commit sent and a commit received
     const addCharlie = await createCommit(
         { state: aliceGroup, cipherSuite: cs })
@@ -318,6 +368,17 @@ async function lifecycle (t:any, cipherSuite:CiphersuiteName) {
     checkAndWipe(t, 'bob proposes another Update', bobGroup,
         pendingUpdate.newState, pendingUpdate.consumed)
     bobGroup = pendingUpdate.newState
+
+    // a rejected commit that rotates bob's signature key: the state on
+    // reject keeps the pending Update's keys, and the key bob supplied
+    // is his to keep
+    const rotation = await cs.signature.keygen()
+    const droppedRotation = await createCommit(
+        { state: bobGroup, cipherSuite: cs },
+        { leafNodePatch: { signatureKeyPair: rotation } },
+    )
+    bobGroup = checkRejectAndWipe(t, 'bob rotating commit rejected',
+        bobGroup, droppedRotation, [rotation.signKey])
 
     // an epoch evicted under the one-epoch retention limit
     const evicting = await createCommit({ state: bobGroup, cipherSuite: cs })
