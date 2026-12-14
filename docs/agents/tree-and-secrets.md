@@ -126,9 +126,16 @@ The in-place write sites today:
   width, leaves the array cold.
 
 A new write site follows the same shape: either hash nothing until the
-last write, or hash only subtrees it will not write. `getCipherSuite`
-mints a new `Hash` per call, so a state used with a fresh impl starts
-cold -- correct, only slower.
+last write, or hash only subtrees it will not write.
+
+`treeHashWithoutLeaves` hashes a tree that does not exist (the
+`removeLeaves` copy), so it reads the cache for untouched subtrees but
+caches nothing it recomputes. Any hash of a hypothetical tree follows
+that rule. A subtree's hash does not depend on the tree's width, since
+`left` and `right` ignore it and a node past the array end hashes as
+blank, so condensing or extending a tree changes no subtree hash.
+`getCipherSuite` mints a new `Hash` per call, so a state used with a
+fresh impl starts cold -- correct, only slower.
 
 ## The epoch's encryptionSecret
 

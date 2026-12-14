@@ -8,6 +8,10 @@ file holds.
   never enters the root dependency set or its `npm audit` baseline.
   Install it with `npm ci --prefix interop/mls-client`; change its
   dependencies from this directory, never from the root.
+- That lockfile copies the root `package.json` into its `../..` entry,
+  so a root dependency or version change goes stale here too. Run
+  `npm install --package-lock-only` in this directory in the same
+  change.
 - The adapter imports the package by name through a `file:../..`
   link, which resolves through `exports` to the built `dist/`. Run
   `npm run build` at the root before typechecking or running it, and

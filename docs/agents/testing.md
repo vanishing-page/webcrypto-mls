@@ -154,6 +154,17 @@ lifetime past the sender, generate the KeyPackage with it
 (`generateKeyPackage` does not check lifetimes) and add it through
 `forgeAddCommit`.
 
+## KeyPackage extensions and GREASE
+
+To build a KeyPackage whose capabilities or own extensions break a
+rule `generateKeyPackage` enforces, pass them to `sameSignerKeyPackage`
+(`test/helpers/same-signer-key-package.ts`), which signs whatever it is
+given; inside `proposal-validation.ts`, `resignKeyPackage` does the same.
+
+`defaultCapabilities()` appends random GREASE values to every list, so
+a test that needs a GREASE type to be unlisted filters it out of
+`capabilities.extensions` explicitly, or it fails about one run in ten.
+
 ## Interop and benchmarks
 
 `npm run test:interop` builds a Swift executable against swift-raae,
@@ -168,3 +179,11 @@ only, in about twenty seconds. It imports only `src/index.ts` and
 reuses one input state per iteration, since states are values --
 except `joinGroup`'s `initPrivateKey`, which it zeroizes, so each join
 gets a `.slice()`.
+
+To hold an operation to a cost, count digests rather than time it:
+wrap `impl.hash` so `digest` counts its calls and pass
+`{ ...impl, hash: wrapped }` to the call, as
+`test/scenario/join-digest-count.ts` does for `joinGroup`. The count
+does not depend on the suite, so it runs on `sampleCiphersuites()`. A
+new `Hash` object starts with a cold tree-hash cache, so the count
+covers the whole tree.

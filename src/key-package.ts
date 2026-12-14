@@ -10,7 +10,12 @@ import { refhash } from './crypto/hash.js'
 import type { Signature, SignatureSecretKey } from './crypto/signature.js'
 import { signWithLabel, verifyWithLabel } from './crypto/signature.js'
 import type { Extension } from './extension.js'
-import { decodeExtension, encodeExtension } from './extension.js'
+import {
+    decodeExtension,
+    encodeExtension,
+    extensionsSupportedByCapabilities
+} from './extension.js'
+import { UsageError } from './mls-error.js'
 import type { ProtocolVersionName } from './protocol-version.js'
 import { decodeProtocolVersion, encodeProtocolVersion } from './protocol-version.js'
 import type {
@@ -111,13 +116,24 @@ export interface GenerateKeyPackageOptions {
     /**
      * Extensions for the leaf node, which enters the ratchet tree and
      * stays there while the member is in the group. Every type listed
-     * here must appear in `capabilities.extensions`. Defaults to none.
-     * The `extensions` argument is the KeyPackage's own list and never
+     * here must appear in `capabilities.extensions`, or
+     * `generateKeyPackage` throws `UsageError`. Defaults to none. The
+     * `extensions` argument is the KeyPackage's own list and never
      * reaches the leaf.
      */
     leafExtensions?:Extension[]
 }
 
+/**
+ * Build and sign a KeyPackage and its leaf node.
+ *
+ * RFC 9420 SS10 requires every extension type in both the KeyPackage's
+ * own `extensions` and `options.leafExtensions` to be listed in
+ * `capabilities.extensions`, so this throws `UsageError`, before any
+ * key is generated, when either list holds a non-default type that
+ * `capabilities.extensions` does not list. Default extension types are
+ * exempt.
+ */
 export async function generateKeyPackage (
     credential:Credential,
     capabilities:Capabilities,
@@ -126,6 +142,19 @@ export async function generateKeyPackage (
     cs:CiphersuiteImpl,
     options?:GenerateKeyPackageOptions,
 ):Promise<{ publicPackage:KeyPackage; privatePackage:PrivateKeyPackage }> {
+    const leafExtensions = options?.leafExtensions ?? []
+    if (!extensionsSupportedByCapabilities(extensions, capabilities)) {
+        throw new UsageError(
+            'KeyPackage extensions must be listed in ' +
+            'capabilities.extensions'
+        )
+    }
+    if (!extensionsSupportedByCapabilities(leafExtensions, capabilities)) {
+        throw new UsageError(
+            'leafExtensions must be listed in capabilities.extensions'
+        )
+    }
+
     const { publicKey: signaturePublicKey, signKey } =
         options?.signatureKeyPair ?
             await resolveSignatureKeyPair(options.signatureKeyPair, cs) :
@@ -145,7 +174,7 @@ export async function generateKeyPackage (
         hpkePublicKey: await cs.hpke.exportPublicKey(hpkeKeys.publicKey),
         signaturePublicKey,
         info: { leafNodeSource: 'key_package' },
-        extensions: options?.leafExtensions ?? [],
+        extensions: leafExtensions,
         credential,
         capabilities,
         lifetime,

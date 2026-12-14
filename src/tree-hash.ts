@@ -196,3 +196,81 @@ async function subtreeHash (
     cache[subtreeIndex] = hash
     return hash
 }
+
+/**
+ * The tree hash of the subtree at `subtreeIndex` as if every leaf in
+ * `removed` were blank and dropped from every `unmerged_leaves` list:
+ * `treeHash(removeLeaves(tree, removed), subtreeIndex, h)`, without the
+ * copy. Every node is checked, valid tree or not, so a parent listing a
+ * leaf outside its own subtree is recomputed too. A removed index past
+ * the end of the tree changes only the lists that name it. Where
+ * `removeLeaves` throws because nothing would be left, this returns the
+ * hash of the blank subtree.
+ *
+ * A child subtree the removal cannot change is read through the tree's
+ * cache. Nothing is written into the tree array, and none of the
+ * recomputed hashes are cached: they hash a tree that does not exist.
+ */
+export async function treeHashWithoutLeaves (
+    tree:RatchetTree,
+    subtreeIndex:NodeIndex,
+    removed:LeafIndex[],
+    h:Hash,
+):Promise<Uint8Array> {
+    const removedSet = new Set<number>(removed)
+    const cache = hashesOf(tree, h)
+    const changed = new Map<NodeIndex, boolean>()
+
+    // whether the removal changes the subtree at `n`: it holds a removed
+    // leaf, or a parent in it lists one as unmerged
+    function isChanged (n:NodeIndex):boolean {
+        const known = changed.get(n)
+        if (known !== undefined) return known
+        let result:boolean
+        if (isLeaf(n)) {
+            result = removedSet.has(nodeToLeafIndex(n))
+        } else {
+            const node = tree[n]
+            const listsRemoved = node?.nodeType === 'parent' &&
+                node.parent.unmergedLeaves.some((l) => removedSet.has(l))
+            result = listsRemoved || isChanged(left(n)) || isChanged(right(n))
+        }
+        changed.set(n, result)
+        return result
+    }
+
+    async function hashWithout (n:NodeIndex):Promise<Uint8Array> {
+        if (!isChanged(n)) return subtreeHash(tree, n, h, cache)
+
+        if (isLeaf(n)) {
+            return h.digest(encodeLeafNodeHashInput({
+                nodeType: 'leaf',
+                leafIndex: nodeToLeafIndex(n),
+                leafNode: undefined,
+            }))
+        }
+
+        const node = tree[n]
+        if (node?.nodeType === 'leaf') {
+            throw new InternalError(
+                'Somehow found leaf node in parent position')
+        }
+        const leftHash = await hashWithout(left(n))
+        const rightHash = await hashWithout(right(n))
+        const parentNode = node === undefined ?
+            undefined :
+            {
+                ...node.parent,
+                unmergedLeaves: node.parent.unmergedLeaves
+                    .filter((l) => !removedSet.has(l)),
+            }
+        return h.digest(encodeParentNodeHashInput({
+            nodeType: 'parent',
+            parentNode,
+            leftHash,
+            rightHash,
+        }))
+    }
+
+    return hashWithout(subtreeIndex)
+}

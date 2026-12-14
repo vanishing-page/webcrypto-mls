@@ -23,13 +23,19 @@ import type { Capabilities } from '../../src/capabilities.js'
 import type { Extension } from '../../src/extension.js'
 import type { LeafNode } from '../../src/leaf-node.js'
 import { leafToNodeIndex, toLeafIndex } from '../../src/treemath.js'
-import { ValidationError } from '../../src/mls-error.js'
+import { UsageError, ValidationError } from '../../src/mls-error.js'
 import { testEveryoneCanMessageEveryone } from './common.js'
-import { sampleCiphersuites } from '../helpers/suite-filter.js'
+import {
+    sampleCiphersuites,
+    testCiphersuites
+} from '../helpers/suite-filter.js'
 import { testClientConfig } from '../helpers/client-config.js'
+import {
+    sameSignerKeyPackage
+} from '../helpers/same-signer-key-package.js'
 
-// Stands in for `last_resort`: a KeyPackage-only extension, which no
-// leaf in this test lists in its capabilities.
+// Stands in for `last_resort`: a KeyPackage-only extension. RFC 9420
+// SS10 requires the leaf capabilities to list it, but no leaf carries it.
 const KEY_PACKAGE_ONLY_TYPE = 0xff0a
 const LEAF_TYPE = 0xff0b
 
@@ -46,6 +52,133 @@ for (const cs of sampleCiphersuites()) {
     test(`KeyPackage and leaf extensions are separate ${cs}`, async (t) => {
         try {
             await separateExtensions(cs as CiphersuiteName, t)
+        } catch (error:any) {
+            if (
+                error?.name === 'NotSupportedError' ||
+                error?.name === 'DependencyError'
+            ) {
+                t.comment(`Skipping ${cs}: ${skipReason(error)}`)
+                return
+            }
+            throw error
+        }
+    })
+}
+
+for (const cs of sampleCiphersuites()) {
+    test(`generateKeyPackage refuses unlisted extension types ${cs}`,
+        async (t) => {
+            try {
+                await unlistedExtensions(cs as CiphersuiteName, t)
+            } catch (error:any) {
+                if (
+                    error?.name === 'NotSupportedError' ||
+                    error?.name === 'DependencyError'
+                ) {
+                    t.comment(`Skipping ${cs}: ${skipReason(error)}`)
+                    return
+                }
+                throw error
+            }
+        })
+}
+
+async function unlistedExtensions (cipherSuite:CiphersuiteName, t:any) {
+    const real = await getCipherSuite(getCiphersuiteFromName(cipherSuite))
+    let keygens = 0
+    const impl:typeof real = {
+        ...real,
+        hpke: {
+            ...real.hpke,
+            generateKeyPair: () => {
+                keygens++
+                return real.hpke.generateKeyPair()
+            },
+        },
+        signature: {
+            ...real.signature,
+            keygen: () => {
+                keygens++
+                return real.signature.keygen()
+            },
+        },
+    }
+    const caps = defaultCapabilities()
+
+    async function refused (
+        extensions:Extension[],
+        leafExtensions:Extension[],
+        msg:string,
+    ) {
+        keygens = 0
+        try {
+            await generateKeyPackage(
+                credential('zed'),
+                caps,
+                defaultLifetime(),
+                extensions,
+                impl,
+                { leafExtensions },
+            )
+            t.fail(msg)
+        } catch (error) {
+            t.ok(error instanceof UsageError, msg)
+        }
+        t.equal(keygens, 0, 'no keys are generated before the refusal')
+    }
+
+    await refused(
+        [keyPackageExtension],
+        [],
+        'an unlisted KeyPackage extension type throws UsageError'
+    )
+    await refused(
+        [],
+        [leafExtension],
+        'an unlisted leaf extension type throws UsageError'
+    )
+
+    const listed = await generateKeyPackage(
+        credential('zed'),
+        {
+            ...caps,
+            extensions: [KEY_PACKAGE_ONLY_TYPE, LEAF_TYPE],
+        },
+        defaultLifetime(),
+        [keyPackageExtension],
+        impl,
+        { leafExtensions: [leafExtension] },
+    )
+    t.deepEqual(
+        listed.publicPackage.extensions,
+        [keyPackageExtension],
+        'listed extension types are accepted'
+    )
+
+    const defaultType:Extension = {
+        extensionType: 'application_id',
+        extensionData: new TextEncoder().encode('app'),
+    }
+    const defaults = await generateKeyPackage(
+        credential('zed'),
+        caps,
+        defaultLifetime(),
+        [defaultType],
+        impl,
+        { leafExtensions: [defaultType] },
+    )
+    t.deepEqual(
+        defaults.publicPackage.leafNode.extensions,
+        [defaultType],
+        'an unlisted default extension type is accepted'
+    )
+}
+
+for (const cs of testCiphersuites()) {
+    test('a KeyPackage extension of a default type need not be listed ' +
+        `in the capabilities ${cs}`, async (t) => {
+        try {
+            await defaultTypeExempt(cs as CiphersuiteName, t)
         } catch (error:any) {
             if (
                 error?.name === 'NotSupportedError' ||
@@ -77,7 +210,7 @@ async function separateExtensions (cipherSuite:CiphersuiteName, t:any) {
 
     const leafCaps:Capabilities = {
         ...defaultCapabilities(),
-        extensions: [LEAF_TYPE],
+        extensions: [LEAF_TYPE, KEY_PACKAGE_ONLY_TYPE],
     }
 
     const alice = await generateKeyPackage(
@@ -124,8 +257,8 @@ async function separateExtensions (cipherSuite:CiphersuiteName, t:any) {
         testClientConfig
     )
 
-    // bob's KeyPackage carries an extension bob's leaf capabilities do
-    // not list, and bob's leaf carries one they do.
+    // bob's KeyPackage carries a KeyPackage-only extension, and bob's
+    // leaf carries a leaf extension. Both are listed in the capabilities.
     const bob = await generateKeyPackage(
         credential('bob'),
         leafCaps,
@@ -228,11 +361,12 @@ async function separateExtensions (cipherSuite:CiphersuiteName, t:any) {
     )
 
     // a leaf extension the leaf capabilities do not list is still refused
-    const erin = await generateKeyPackage(
+    // generateKeyPackage refuses to build it, so sign it by hand
+    const erinKeys = await impl.signature.keygen()
+    const erin = await sameSignerKeyPackage(
         credential('erin'),
-        defaultCapabilities(),
-        defaultLifetime(),
-        [],
+        erinKeys.publicKey,
+        erinKeys.signKey,
         impl,
         { leafExtensions: [leafExtension] },
     )
@@ -253,4 +387,68 @@ async function separateExtensions (cipherSuite:CiphersuiteName, t:any) {
             'an unlisted leaf extension is refused with ValidationError'
         )
     }
+}
+
+async function defaultTypeExempt (cipherSuite:CiphersuiteName, t:any) {
+    const impl = await getCipherSuite(getCiphersuiteFromName(cipherSuite))
+
+    const alice = await generateKeyPackage(
+        credential('alice'),
+        defaultCapabilities(),
+        defaultLifetime(),
+        [],
+        impl
+    )
+    const aliceGroup = await createGroup(
+        new TextEncoder().encode('group1'),
+        alice.publicPackage,
+        alice.privatePackage,
+        [],
+        impl,
+        testClientConfig
+    )
+
+    // `application_id` is a default type, so the capabilities need not
+    // list it (RFC 9420 SS7.2), here in the KeyPackage's own extensions
+    const applicationId:Extension = {
+        extensionType: 'application_id',
+        extensionData: new TextEncoder().encode('bob-device'),
+    }
+    const keys = await impl.signature.keygen()
+    const bob = await sameSignerKeyPackage(
+        credential('bob'),
+        keys.publicKey,
+        keys.signKey,
+        impl,
+        { extensions: [applicationId] },
+    )
+    t.ok(
+        !bob.publicPackage.leafNode.capabilities.extensions.includes(1),
+        'the capabilities do not list application_id'
+    )
+
+    const addBob = await createCommit(
+        { state: aliceGroup, cipherSuite: impl },
+        {
+            extraProposals: [{
+                proposalType: 'add',
+                add: { keyPackage: bob.publicPackage },
+            }],
+        },
+    )
+    const bobGroup = await joinGroup(
+        addBob.welcome!,
+        bob.publicPackage,
+        bob.privatePackage,
+        emptyPskIndex,
+        impl,
+        addBob.newState.ratchetTree,
+        undefined,
+        testClientConfig
+    )
+    t.deepEqual(
+        bobGroup.keySchedule.epochAuthenticator,
+        addBob.newState.keySchedule.epochAuthenticator,
+        'the KeyPackage is accepted and bob joins'
+    )
 }

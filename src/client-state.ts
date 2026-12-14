@@ -575,10 +575,14 @@ export async function validateRatchetTree (
     // read once for every leaf below, rather than once per leaf
     const leaves = summarizeLeaves(tree)
 
-    // validate all leaf nodes
+    const signatures = startLeafSignatureChecks(tree, groupContext, cs)
+
+    // validate all leaf nodes, in leaf order; only the signature checks
+    // started above run ahead of the walk
     for (const [index, n] of tree.entries()) {
         if (n?.nodeType === 'leaf') {
             const leafIndex = nodeToLeafIndex(toNodeIndex(index))
+            const signatureValid = signatures.get(index)
             const err =
                 n.leaf.leafNodeSource === 'key_package'
                     ? await validateLeafNodeKeyPackage(
@@ -592,6 +596,7 @@ export async function validateRatchetTree (
                         cs.signature,
                         cs.hpke,
                         leaves,
+                        signatureValid,
                     )
                     : await validateLeafNodeUpdateOrCommit(
                         n.leaf,
@@ -603,11 +608,43 @@ export async function validateRatchetTree (
                         cs.hpke,
                         credentialAtLeaf(tree, leafIndex),
                         leaves,
+                        signatureValid,
                     )
 
             if (err !== undefined) return err
         }
     }
+}
+
+/**
+ * Starts the signature verification of every leaf in `tree` whose
+ * signature key passes `signatureKeyError`, keyed by node index. A leaf
+ * with a bad key gets none: a small-order key makes a forged signature
+ * verify, so that leaf must still fail as a key error. Each promise is
+ * already handled, so one the leaf walk never awaits, because an earlier
+ * leaf failed, cannot surface as an unhandled rejection; awaiting it
+ * still rejects.
+ */
+function startLeafSignatureChecks (
+    tree:RatchetTree,
+    groupContext:GroupContext,
+    cs:CiphersuiteImpl,
+):Map<number, Promise<boolean>> {
+    const started = new Map<number, Promise<boolean>>()
+    for (const [index, n] of tree.entries()) {
+        if (n?.nodeType !== 'leaf') continue
+        if (signatureKeyError(n.leaf, groupContext) !== undefined) continue
+        const leaf = n.leaf
+        const leafIndex = nodeToLeafIndex(toNodeIndex(index))
+        // async, so an encoder that throws rejects instead
+        const check = (async () => leaf.leafNodeSource === 'key_package' ?
+            verifyLeafNodeSignatureKeyPackage(leaf, cs.signature) :
+            verifyLeafNodeSignature(leaf, groupContext.groupId, leafIndex,
+                cs.signature))()
+        check.catch(() => {})
+        started.set(index, check)
+    }
+    return started
 }
 
 function hasDuplicateUint8Arrays (byteArrays:(Uint8Array | undefined)[]):boolean {
@@ -747,6 +784,8 @@ export async function validateLeafNodeUpdateOrCommit (
     // whose Remove has already blanked the replaced leaf
     priorCredential:Credential | undefined = credentialAtLeaf(tree, leafIndex),
     leaves:LeafSummary = summarizeLeaves(tree),
+    // this leaf's signature check, already started by the caller
+    started?:Promise<boolean>,
 ):Promise<MlsError | undefined> {
     // Checked before the signature, so a bad key fails as a key: a
     // small-order one makes a forged signature verify (audit M4), and
@@ -754,7 +793,8 @@ export async function validateLeafNodeUpdateOrCommit (
     const keyError = signatureKeyError(leafNode, groupContext)
     if (keyError !== undefined) return keyError
 
-    const signatureValid = await verifyLeafNodeSignature(leafNode, groupContext.groupId, leafIndex, s)
+    const signatureValid = await (started ??
+        verifyLeafNodeSignature(leafNode, groupContext.groupId, leafIndex, s))
 
     if (!signatureValid) return new CryptoVerificationError('Could not verify leaf node signature')
 
@@ -959,6 +999,8 @@ async function validateLeafNodeKeyPackage (
     s:Signature,
     hpke:Hpke,
     leaves:LeafSummary = summarizeLeaves(tree),
+    // this leaf's signature check, already started by the caller
+    started?:Promise<boolean>,
 ):Promise<MlsError | undefined> {
     // Checked before the signature, so a bad key fails as a key: a
     // small-order one makes a forged signature verify (audit M4), and
@@ -966,7 +1008,8 @@ async function validateLeafNodeKeyPackage (
     const keyError = signatureKeyError(leafNode, groupContext)
     if (keyError !== undefined) return keyError
 
-    const signatureValid = await verifyLeafNodeSignatureKeyPackage(leafNode, s)
+    const signatureValid = await (started ??
+        verifyLeafNodeSignatureKeyPackage(leafNode, s))
     if (!signatureValid) return new CryptoVerificationError('Could not verify leaf node signature')
 
     if (leafNode.leafNodeSource === 'key_package') {
@@ -1017,6 +1060,18 @@ async function validateKeyPackage (
 
     const signatureValid = await verifyKeyPackage(kp, s)
     if (!signatureValid) return new CryptoVerificationError('Invalid keypackage signature')
+
+    // RFC 9420 SS10: the KeyPackage's own extensions, like its leaf's,
+    // must be listed in the leaf's capabilities. The KeyPackage is
+    // signed, so no commit in the epoch can make it valid.
+    if (!extensionsSupportedByCapabilities(
+        kp.extensions,
+        kp.leafNode.capabilities,
+    )) {
+        return new ValidationError(
+            'KeyPackage extension not listed in leaf capabilities',
+        )
+    }
 
     if (constantTimeEqual(kp.initKey, kp.leafNode.hpkePublicKey)) { return new ValidationError('Cannot have identicial init and encryption keys') }
 

@@ -1,4 +1,7 @@
 import { test } from '@substrate-system/tapzero'
+import {
+    sameSignerKeyPackage
+} from '../helpers/same-signer-key-package.js'
 import { skipReason } from '../helpers/skip.js'
 import type { ClientState } from '../../src/client-state.js'
 import {
@@ -72,6 +75,7 @@ import {
     testCiphersuites
 } from '../helpers/suite-filter.js'
 import { testClientConfig } from '../helpers/client-config.js'
+import { forgePathlessCommit } from '../helpers/forge-commit.js'
 
 function withAuthService (
     state:ClientState,
@@ -471,11 +475,12 @@ for (const cs of testCiphersuites()) {
                 identity: new TextEncoder().encode('george')
             }
             const georgeExtension:Extension = { extensionType: 8545, extensionData: new Uint8Array() }
-            const george = await generateKeyPackage(
+            // generateKeyPackage refuses to build it, so sign it by hand
+            const georgeKeys = await impl.signature.keygen()
+            const george = await sameSignerKeyPackage(
                 georgeCredential,
-                defaultCapabilities(),
-                defaultLifetime(),
-                [],
+                georgeKeys.publicKey,
+                georgeKeys.signKey,
                 impl,
                 { leafExtensions: [georgeExtension] },
             )
@@ -869,6 +874,122 @@ for (const cs of sampleCiphersuites()) {
             )
         }
     )
+}
+
+// RFC 9420 SS10: every extension in a KeyPackage's own `extensions` list
+// is listed in its leaf node's capabilities (upstream #963)
+const UNLISTED_TYPE = 0xff0c
+
+async function unlistedExtensionMember (
+    impl:CiphersuiteImpl,
+):Promise<Member> {
+    const dave = await makeMember('dave', impl)
+    const publicPackage = await resignKeyPackage(dave, {
+        extensions: [{
+            extensionType: UNLISTED_TYPE,
+            extensionData: new Uint8Array(),
+        }],
+    }, impl)
+    return { ...dave, publicPackage }
+}
+
+for (const cs of testCiphersuites()) {
+    receiptTest('createCommit refuses an Add of a KeyPackage with an ' +
+        'extension its capabilities do not list', cs, async (t, f) => {
+        const dave = await unlistedExtensionMember(f.impl)
+        let result:unknown
+        try {
+            result = await createCommit(
+                { state: f.aliceGroup, cipherSuite: f.impl },
+                {
+                    extraProposals: [{
+                        proposalType: 'add',
+                        add: { keyPackage: dave.publicPackage },
+                    }],
+                },
+            )
+            t.fail('the Add should be refused')
+        } catch (error) {
+            t.ok(error instanceof ValidationError,
+                'createCommit throws ValidationError')
+        }
+        t.ok(result === undefined, 'nothing is produced to send')
+    })
+
+    receiptTest('received Add of a KeyPackage with an extension its ' +
+        'capabilities do not list is rejected', cs, async (t, f) => {
+        await expectAddRejectedFromEverySender(
+            t,
+            f,
+            await unlistedExtensionMember(f.impl),
+            'Add whose KeyPackage extension is not in its capabilities'
+        )
+    })
+
+    receiptTest('received commit with an Add by value of a KeyPackage ' +
+        'with an unlisted extension is rejected', cs, async (t, f) => {
+        const dave = await unlistedExtensionMember(f.impl)
+        const forged = await forgePathlessCommit(f.bobGroup, [{
+            proposalType: 'add',
+            add: { keyPackage: dave.publicPackage },
+        }], f.impl)
+        const alice = await expectRejected(t, f.aliceGroup, forged, f.impl,
+            'commit carrying an Add with an unlisted KeyPackage extension')
+
+        // the receiver still follows the group: it takes an honest commit
+        // from the same sender and keeps messaging
+        const honest = await createCommit(
+            { state: f.bobGroup, cipherSuite: f.impl }
+        )
+        const aliceNext = await receive(alice, honest.commit, f.impl)
+        t.deepEqual(
+            aliceNext.keySchedule.epochAuthenticator,
+            honest.newState.keySchedule.epochAuthenticator,
+            'the receiver processes a valid commit afterwards'
+        )
+        await expectCanStillCommit(t, aliceNext, f.impl)
+    })
+
+    receiptTest('an Add of a KeyPackage whose capabilities list its ' +
+        'extension is accepted', cs, async (t, f) => {
+        // the control: the same extension, listed
+        const dave = await makeMember('dave', f.impl)
+        const { leafNode } = dave.publicPackage
+        const { signature: _signature, ...leafTbs } = leafNode
+        if (leafTbs.leafNodeSource !== 'key_package') {
+            throw new Error('expected a key_package leaf')
+        }
+        const listedLeaf = await signLeafNodeKeyPackage({
+            ...leafTbs,
+            capabilities: {
+                ...leafTbs.capabilities,
+                extensions: [UNLISTED_TYPE],
+            },
+            info: { leafNodeSource: 'key_package' },
+        }, dave.privatePackage.signaturePrivateKey, f.impl.signature)
+        const publicPackage = await resignKeyPackage(dave, {
+            leafNode: listedLeaf,
+            extensions: [{
+                extensionType: UNLISTED_TYPE,
+                extensionData: new Uint8Array(),
+            }],
+        }, f.impl)
+        const commit = await createCommit(
+            { state: f.aliceGroup, cipherSuite: f.impl },
+            {
+                extraProposals: [{
+                    proposalType: 'add',
+                    add: { keyPackage: publicPackage },
+                }],
+            },
+        )
+        const charlie = await receive(f.charlieGroup, commit.commit, f.impl)
+        t.deepEqual(
+            charlie.keySchedule.epochAuthenticator,
+            commit.newState.keySchedule.epochAuthenticator,
+            'a peer accepts the commit adding the KeyPackage'
+        )
+    })
 }
 
 for (const cs of sampleCiphersuites()) {

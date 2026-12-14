@@ -6,6 +6,8 @@ import type {
 } from '../../src/key-package.js'
 import { signKeyPackage } from '../../src/key-package.js'
 import type { LeafNodeTBSKeyPackage } from '../../src/leaf-node.js'
+import type { Capabilities } from '../../src/capabilities.js'
+import type { Extension } from '../../src/extension.js'
 import { signLeafNodeKeyPackage } from '../../src/leaf-node.js'
 import { defaultCapabilities } from '../../src/default-capabilities.js'
 import { defaultLifetime } from '../../src/lifetime.js'
@@ -15,12 +17,22 @@ import { defaultLifetime } from '../../src/lifetime.js'
  * their signature key pair -- the shape a member of a branched group
  * presents, since RFC 9420 SS11.3 requires the branch to hold only
  * members of the old group.
+ *
+ * `options` sets the leaf capabilities, the leaf extensions and the
+ * KeyPackage's own extensions without the checks `generateKeyPackage`
+ * applies, so a test can build a KeyPackage the generator would refuse,
+ * such as one whose extensions its capabilities do not list.
  */
 export async function sameSignerKeyPackage (
     credential:Credential,
     signaturePublicKey:Uint8Array,
     signaturePrivateKey:PrivateKeyPackage['signaturePrivateKey'],
     cs:CiphersuiteImpl,
+    options:{
+        capabilities?:Capabilities;
+        extensions?:Extension[];
+        leafExtensions?:Extension[];
+    } = {},
 ):Promise<{ publicPackage:KeyPackage; privatePackage:PrivateKeyPackage }> {
     const initKeys = await cs.hpke.generateKeyPair()
     const hpkeKeys = await cs.hpke.generateKeyPair()
@@ -30,9 +42,9 @@ export async function sameSignerKeyPackage (
         hpkePublicKey: await cs.hpke.exportPublicKey(hpkeKeys.publicKey),
         signaturePublicKey,
         info: { leafNodeSource: 'key_package' },
-        extensions: [],
+        extensions: options.leafExtensions ?? [],
         credential,
-        capabilities: defaultCapabilities(),
+        capabilities: options.capabilities ?? defaultCapabilities(),
         lifetime: defaultLifetime(),
     }
 
@@ -45,7 +57,7 @@ export async function sameSignerKeyPackage (
             signaturePrivateKey,
             cs.signature
         ),
-        extensions: [],
+        extensions: options.extensions ?? [],
     }
 
     return {

@@ -175,6 +175,116 @@ for (const cs of testCiphersuites()) {
         }
     })
 
+    test('a Welcome whose tree has a bad leaf signature at the first, ' +
+        'a middle or the last leaf is refused - ' + cs, async (t) => {
+        const fx = await fixtureOrSkip(t, cs)
+        if (fx === undefined) return
+
+        const joined = await join(fx, forgeWelcome(fx, await honestTree(fx)))
+        t.equal(joined.groupContext.epoch,
+            fx.alice.groupContext.epoch + 1n,
+            'the untouched tree joins')
+
+        // leaves 0 to 3 are the honest tree, and the joiner's own leaf is
+        // the last one, at 4
+        for (const index of [0, 2]) {
+            const tree = await honestTree(fx)
+            const leaf = leafAt(tree, index)
+            tree[leafToNodeIndex(toLeafIndex(index))] = {
+                nodeType: 'leaf',
+                leaf: withBadSignature(leaf),
+            }
+
+            await rejects(t, CryptoVerificationError,
+                () => join(fx, forgeWelcome(fx, tree)),
+                `a bad signature at leaf ${index}`)
+        }
+
+        await rejects(t, CryptoVerificationError, async () => join(fx,
+            forgeWelcome(fx, await honestTree(fx), undefined, true,
+                withBadSignature(fx.carol.publicPackage.leafNode))),
+        'a bad signature at the last leaf')
+    })
+
+    test('a joiner\'s AuthenticationService is called once per leaf, ' +
+        'in leaf order - ' + cs, async (t) => {
+        const fx = await fixtureOrSkip(t, cs)
+        if (fx === undefined) return
+        const seen:string[] = []
+        const recording:ClientConfig = {
+            ...testClientConfig,
+            authService: {
+                async validateCredential (credential) {
+                    seen.push(credential.credentialType === 'basic' ?
+                        new TextDecoder().decode(credential.identity) :
+                        credential.credentialType)
+                    // yield, so a call made out of order would show
+                    await new Promise((resolve) => setTimeout(resolve, 0))
+                    return true
+                },
+            },
+        }
+
+        await join(fx, forgeWelcome(fx, await honestTree(fx)), recording)
+        // the GroupInfo signer first, then every leaf of the tree
+        t.deepEqual(seen,
+            ['alice', 'alice', 'bob', 'dave', 'mallory', 'carol'],
+            'the service sees each leaf once, in leaf order')
+    })
+
+    test('a signature check that rejects for a leaf after one that ' +
+        'fails is settled, and the earlier error is thrown - ' + cs,
+    async (t) => {
+        const fx = await fixtureOrSkip(t, cs)
+        if (fx === undefined) return
+        const malloryKey = fx.mallory.publicPackage.leafNode
+            .signaturePublicKey
+        const providerError = new Error('verify rejected for mallory')
+        const rejecting:CiphersuiteImpl = {
+            ...fx.impl,
+            signature: {
+                ...fx.impl.signature,
+                verify (publicKey, message, signature) {
+                    return equalBytes(publicKey, malloryKey) ?
+                        Promise.reject(providerError) :
+                        fx.impl.signature.verify(publicKey, message,
+                            signature)
+                },
+            },
+        }
+        const rejectsDave:ClientConfig = {
+            ...testClientConfig,
+            authService: {
+                async validateCredential (credential) {
+                    return !(credential.credentialType === 'basic' &&
+                        new TextDecoder().decode(credential.identity) ===
+                        'dave')
+                },
+            },
+        }
+
+        const unhandled = await collectUnhandledRejections(async () => {
+            // dave, at leaf 2, fails before mallory's leaf 3 is reached
+            await rejects(t, ValidationError, async () => join(
+                { ...fx, impl: rejecting },
+                forgeWelcome(fx, await honestTree(fx)), rejectsDave),
+            'an earlier leaf\'s failure')
+
+            // with dave accepted, the walk reaches mallory's leaf, and
+            // the provider's rejection propagates
+            try {
+                await join({ ...fx, impl: rejecting },
+                    forgeWelcome(fx, await honestTree(fx)))
+                t.fail('the provider rejection should propagate')
+            } catch (error) {
+                t.equal(error, providerError,
+                    'a rejection for a reached leaf propagates')
+            }
+        })
+
+        t.equal(unhandled, 0, 'no rejection goes unhandled')
+    })
+
     test('a joiner whose AuthenticationService rejects a member ' +
         'credential refuses the Welcome - ' + cs, async (t) => {
         const fx = await fixtureOrSkip(t, cs)
@@ -290,6 +400,20 @@ for (const cs of testCiphersuites()) {
                 forgeWelcome(fx, await honestTree(fx, leaf))),
             'a small-order signature key')
         }
+    })
+
+    test('a Welcome whose tree holds a wrong-length signature key is ' +
+        'refused as a key error - ' + cs, async (t) => {
+        const fx = await fixtureOrSkip(t, cs)
+        if (fx === undefined) return
+        const leaf:LeafNode = {
+            ...fx.mallory.publicPackage.leafNode,
+            signaturePublicKey: new Uint8Array(5).fill(1),
+        }
+
+        await rejects(t, ValidationError, async () => join(fx,
+            forgeWelcome(fx, await honestTree(fx, leaf))),
+        'a wrong-length signature key')
     })
 
     test('a Welcome whose tree passes the parent-hash chain but breaks ' +
@@ -641,15 +765,17 @@ async function updateLeaf (
  * the tree is the only thing wrong with the Welcome. With `embedTree`
  * false the GroupInfo carries no ratchet_tree extension, and the joiner
  * is handed the tree as an object instead (see `joinWithTree`).
+ * `joinerLeaf` stands in for carol's own leaf in the tree.
  */
 async function forgeWelcome (
     fx:Fixture,
     tree:RatchetTree,
     treeHash?:Uint8Array,
     embedTree = true,
+    joinerLeaf:LeafNode = fx.carol.publicPackage.leafNode,
 ):Promise<Welcome> {
     const { impl, alice, carol } = fx
-    const [full] = addLeafNode(tree, carol.publicPackage.leafNode)
+    const [full] = addLeafNode(tree, joinerLeaf)
     const groupContext = {
         ...alice.groupContext,
         epoch: alice.groupContext.epoch + 1n,
@@ -753,4 +879,47 @@ async function rejects (
         t.ok(error instanceof expected,
             `${what} is refused as ${expected.name} (got ${error?.name})`)
     }
+}
+
+function withBadSignature<T extends LeafNode> (leaf:T):T {
+    const signature = leaf.signature.slice()
+    signature[signature.length - 1]! ^= 0x01
+    return { ...leaf, signature }
+}
+
+function equalBytes (a:Uint8Array, b:Uint8Array):boolean {
+    return a.length === b.length && a.every((x, i) => x === b[i])
+}
+
+/**
+ * Runs `fn`, then waits out a macrotask, and returns how many promise
+ * rejections went unhandled meanwhile, in node or in a browser.
+ */
+async function collectUnhandledRejections (
+    fn:() => Promise<void>,
+):Promise<number> {
+    let count = 0
+    const onNode = () => { count++ }
+    const onBrowser = (event:Event) => {
+        count++
+        event.preventDefault()
+    }
+    const proc = (globalThis as any).process
+    const win = (globalThis as any).window
+    if (win?.addEventListener) {
+        win.addEventListener('unhandledrejection', onBrowser)
+    } else {
+        proc.on('unhandledRejection', onNode)
+    }
+    try {
+        await fn()
+        await new Promise((resolve) => setTimeout(resolve, 50))
+    } finally {
+        if (win?.addEventListener) {
+            win.removeEventListener('unhandledrejection', onBrowser)
+        } else {
+            proc.off('unhandledRejection', onNode)
+        }
+    }
+    return count
 }

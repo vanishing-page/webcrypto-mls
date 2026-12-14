@@ -90,6 +90,9 @@ Tests:
 - Pass `testClientConfig` (`test/helpers/client-config.ts`) to any test
   that builds or joins a group. `defaultClientConfig` fails closed on
   credentials and dies at the first Add.
+- `generateKeyPackage` throws `UsageError` on an extension type its
+  capabilities do not list. A test that needs such a KeyPackage builds
+  it with `test/helpers/same-signer-key-package.ts` and its `options`.
 - Assert on components by calling them and reading the returned vnode;
   rendered HTML text stays unasserted.
 
@@ -107,6 +110,11 @@ Library:
 - Write only into tree arrays this call allocated, and never write a
   node after a cached tree hash covers it.
 - Read records keyed by a peer-chosen string through `Object.hasOwn`.
+- A promise started ahead of the code that awaits it (as
+  `validateRatchetTree` starts leaf signature checks) gets a no-op
+  `.catch` when created, so one never awaited after an earlier failure
+  is not an unhandled rejection. Only the crypto runs ahead: the
+  `AuthenticationService` is called one leaf at a time, in leaf order.
 - `ResumptionOptions` picks fields from `CreateCommitOptions`, but
   `branchGroup` and `reinitCreateNewGroup` copy them into `createCommit`
   one by one: a field added to the pick needs a line in both calls, or
@@ -156,3 +164,21 @@ Issues are tracked as local markdown files under `.scratch/` (see
 `docs/agents/issue-tracker.md`). Triage uses the default label
 vocabulary (`docs/agents/triage-labels.md`). Domain docs use the
 single-context layout (`docs/agents/domain.md`).
+
+<!-- redeye:start -->
+## Agent skills
+
+### Issue tracker
+
+Issues are tracked as local markdown files under `.scratch/`.
+See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default label vocabulary. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context layout. See `docs/agents/domain.md`.
+<!-- redeye:end -->
+

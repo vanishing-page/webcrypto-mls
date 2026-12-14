@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking change:** `generateKeyPackage` throws `UsageError` when its
+  `extensions` argument or `options.leafExtensions` holds a non-default
+  extension type that `capabilities.extensions` does not list (RFC 9420
+  SS10). It used to build a KeyPackage that conforming peers refuse.
+- **Breaking change:** A KeyPackage is refused unless every extension in
+  its own `extensions` list is listed in its leaf node's
+  `capabilities.extensions` (RFC 9420 SS10). Default extension types are
+  exempt, GREASE types are not. This applies to an Add in a commit being
+  created, an Add proposal on receipt, and an Add in a received commit.
+
 ## [v0.1.0](https://github.com/vanishing-page/webcrypto-mls/compare/v0.0.18...v0.1.0) - 2026-12-07
 
 ### Changed

@@ -6,8 +6,8 @@ import { decodeVarLenData, encodeVarLenData } from './codec/variable-length.js'
 import type { Hash } from './crypto/hash.js'
 import { InternalError } from './mls-error.js'
 import type { Node, RatchetTree } from './ratchet-tree.js'
-import { findFirstNonBlankAncestor, removeLeaves, resolution } from './ratchet-tree.js'
-import { treeHash } from './tree-hash.js'
+import { findFirstNonBlankAncestor, resolution } from './ratchet-tree.js'
+import { treeHash, treeHashWithoutLeaves } from './tree-hash.js'
 import type {
     LeafIndex,
     NodeIndex
@@ -149,6 +149,11 @@ async function parentHashCoverage (
                 continue
             }
 
+            // a node with no parent hash (a key-package leaf) starts no
+            // chain, so there is nothing to compute for it
+            const expectedParentHash = getParentHash(currentNode)
+            if (expectedParentHash === undefined) break
+
             // parentHashNodeIndex is the node index where the nearest
             // non blank ancestor was
             const [parentHash, parentHashNodeIndex] =
@@ -159,14 +164,11 @@ async function parentHashCoverage (
                     'Reached root before completing parent hash coeverage')
             }
 
-            const expectedParentHash = getParentHash(currentNode)
-
             const cIndex = currentIndex < parentHashNodeIndex
                 ? left(parentHashNodeIndex)
                 : right(parentHashNodeIndex)
 
             if (
-                expectedParentHash !== undefined &&
                 constantTimeEqual(parentHash, expectedParentHash) &&
                 satisfiesResolutionCriterion(
                     tree, currentIndex, parentHashNodeIndex, cIndex)
@@ -220,10 +222,11 @@ export async function calculateParentHash (
     const unmerged = parentNode.parent.unmergedLeaves as LeafIndex[]
 
     // with no unmerged leaves the original sibling is the sibling as it
-    // stands, so its hash is the one cached against `tree`
+    // stands, so its hash is the one cached against `tree`; otherwise
+    // only what the unmerged leaves change is rehashed, uncached
     const originalSiblingTreeHash = unmerged.length === 0 ?
         await treeHash(tree, siblingIndex, h) :
-        await treeHash(removeLeaves(tree, unmerged), siblingIndex, h)
+        await treeHashWithoutLeaves(tree, siblingIndex, unmerged, h)
 
     const input = {
         encryptionKey: parentNode.parent.hpkePublicKey,
